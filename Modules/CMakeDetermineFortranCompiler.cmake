@@ -194,9 +194,21 @@ if(NOT CMAKE_Fortran_COMPILER_ID_RUN)
 
   _cmake_find_compiler_sysroot(Fortran)
 
+  # The compiler-id function's parsed arguments are local to that function.
+  # Reconstruct them for the legacy preprocessing probes.
+  separate_arguments(_Fortran_ID_ARG1 NATIVE_COMMAND "${CMAKE_Fortran_COMPILER_ARG1}")
+  if(CMAKE_Fortran_FLAGS)
+    set(_Fortran_ID_FLAGS "${CMAKE_Fortran_FLAGS}")
+  elseif(DEFINED ENV{FFLAGS})
+    set(_Fortran_ID_FLAGS "$ENV{FFLAGS}")
+  else()
+    set(_Fortran_ID_FLAGS "${CMAKE_Fortran_FLAGS_INIT}")
+  endif()
+  separate_arguments(_Fortran_ID_FLAGS NATIVE_COMMAND "${_Fortran_ID_FLAGS}")
+
   # Fall back to old is-GNU test.
   if(NOT CMAKE_Fortran_COMPILER_ID)
-    execute_process(COMMAND ${CMAKE_Fortran_COMPILER} ${CMAKE_Fortran_COMPILER_ID_FLAGS_LIST} -E "${CMAKE_ROOT}/Modules/CMakeTestGNU.c"
+    execute_process(COMMAND "${CMAKE_Fortran_COMPILER}" ${_Fortran_ID_ARG1} ${_Fortran_ID_FLAGS} -E "${CMAKE_ROOT}/Modules/CMakeTestGNU.c"
       OUTPUT_VARIABLE CMAKE_COMPILER_OUTPUT RESULT_VARIABLE CMAKE_COMPILER_RETURN)
     if(NOT CMAKE_COMPILER_RETURN)
       if(CMAKE_COMPILER_OUTPUT MATCHES "THIS_IS_GNU")
@@ -223,7 +235,7 @@ if(NOT CMAKE_Fortran_COMPILER_ID_RUN)
   # Fall back for GNU MINGW, which is not always detected correctly
   # (__MINGW32__ is defined for the C language, but perhaps not for Fortran!)
   if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU" AND NOT CMAKE_Fortran_PLATFORM_ID)
-    execute_process(COMMAND ${CMAKE_Fortran_COMPILER} ${CMAKE_Fortran_COMPILER_ID_FLAGS_LIST} -E "${CMAKE_ROOT}/Modules/CMakeTestGNU.c"
+    execute_process(COMMAND "${CMAKE_Fortran_COMPILER}" ${_Fortran_ID_ARG1} ${_Fortran_ID_FLAGS} -E "${CMAKE_ROOT}/Modules/CMakeTestGNU.c"
       OUTPUT_VARIABLE CMAKE_COMPILER_OUTPUT RESULT_VARIABLE CMAKE_COMPILER_RETURN)
     if(NOT CMAKE_COMPILER_RETURN)
       if(CMAKE_COMPILER_OUTPUT MATCHES "THIS_IS_MINGW")
@@ -234,6 +246,9 @@ if(NOT CMAKE_Fortran_COMPILER_ID_RUN)
       endif()
     endif()
   endif()
+
+  unset(_Fortran_ID_ARG1)
+  unset(_Fortran_ID_FLAGS)
 
   # Set old compiler and platform id variables.
   if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
@@ -246,7 +261,9 @@ if("${CMAKE_Fortran_COMPILER_ID};${CMAKE_Fortran_SIMULATE_ID}" STREQUAL "LLVMFla
   # Detect the implicit link information from the compiler driver
   # so we can explicitly pass it to the linker.
   include(${CMAKE_ROOT}/Modules/CMakeParseImplicitLinkInfo.cmake)
-  set(_LLVMFlang_COMMAND "${CMAKE_Fortran_COMPILER}" "-###" ${CMAKE_CURRENT_LIST_DIR}/CMakeFortranCompilerABI.F)
+  separate_arguments(_LLVMFlang_ARG1 NATIVE_COMMAND "${CMAKE_Fortran_COMPILER_ARG1}")
+  set(_LLVMFlang_COMMAND "${CMAKE_Fortran_COMPILER}" ${_LLVMFlang_ARG1} "-###" "${CMAKE_CURRENT_LIST_DIR}/CMakeFortranCompilerABI.F")
+  unset(_LLVMFlang_ARG1)
   if(CMAKE_Fortran_COMPILER_TARGET)
     list(APPEND _LLVMFlang_COMMAND --target=${CMAKE_Fortran_COMPILER_TARGET})
   endif()
@@ -290,7 +307,7 @@ endif ()
 
 # if we have a fortran cross compiler, they have usually some prefix, like
 # e.g. powerpc-linux-gfortran, arm-elf-gfortran or i586-mingw32msvc-gfortran , optionally
-# with a 3-component version number at the end (e.g. arm-eabi-gcc-4.5.2).
+# with a numeric version suffix (e.g. arm-eabi-gfortran-14 or -14.2.0).
 # The other tools of the toolchain usually have the same prefix
 # NAME_WE cannot be used since then this test will fail for names like
 # "arm-unknown-nto-qnx6.3.0-gcc.exe", where BASENAME would be
@@ -299,7 +316,7 @@ if (NOT _CMAKE_TOOLCHAIN_PREFIX)
 
   if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
     get_filename_component(COMPILER_BASENAME "${CMAKE_Fortran_COMPILER}" NAME)
-    if (COMPILER_BASENAME MATCHES "^(.+-)g?fortran(-[0-9]+\\.[0-9]+\\.[0-9]+)?(\\.exe)?$")
+    if (COMPILER_BASENAME MATCHES "^(.+-)g?fortran(-[0-9]+(\\.[0-9]+)*)?(\\.exe)?$")
       set(_CMAKE_TOOLCHAIN_PREFIX ${CMAKE_MATCH_1})
     endif ()
 

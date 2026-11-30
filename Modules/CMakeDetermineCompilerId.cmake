@@ -24,8 +24,14 @@ endmacro()
 
 function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
   # Make sure the compiler arguments are clean.
-  string(STRIP "${CMAKE_${lang}_COMPILER_ARG1}" CMAKE_${lang}_COMPILER_ID_ARG1)
-  string(REGEX REPLACE " +" ";" CMAKE_${lang}_COMPILER_ID_ARG1 "${CMAKE_${lang}_COMPILER_ID_ARG1}")
+  if(lang STREQUAL "Fortran")
+    # FC can contain quoted wrapper arguments, including paths with spaces.
+    separate_arguments(CMAKE_${lang}_COMPILER_ID_ARG1 NATIVE_COMMAND
+      "${CMAKE_${lang}_COMPILER_ARG1}")
+  else()
+    string(STRIP "${CMAKE_${lang}_COMPILER_ARG1}" CMAKE_${lang}_COMPILER_ID_ARG1)
+    string(REGEX REPLACE " +" ";" CMAKE_${lang}_COMPILER_ID_ARG1 "${CMAKE_${lang}_COMPILER_ID_ARG1}")
+  endif()
 
   # Make sure user-specified compiler flags are used.
   if(CMAKE_${lang}_FLAGS)
