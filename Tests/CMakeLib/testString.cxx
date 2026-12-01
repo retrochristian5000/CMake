@@ -7,6 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <cm/string_view>
@@ -266,6 +267,15 @@ static bool testConstructFromN()
 }
 
 static auto const staticStringView = "abc"_s;
+static_assert(
+  std::is_same<decltype("abc"_s), cm::static_string_view>::value,
+  "The literal must retain its static string view type");
+static_assert(""_s.empty(), "Empty literal");
+static_assert("a\0b"_s.size() == 3 && "a\0b"_s[1] == '\0',
+              "Literal length includes embedded nulls");
+static_assert(
+  !std::is_constructible<cm::static_string_view, cm::string_view>::value,
+  "Do not permit arbitrary borrowed storage");
 
 static bool testFromStaticStringView(cm::String str)
 {
