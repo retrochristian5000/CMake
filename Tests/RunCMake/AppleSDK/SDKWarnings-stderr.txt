@@ -1,0 +1,4 @@
+Ignoring SDKROOT environment value:(.|
+)*Failed to resolve CMAKE_OSX_SYSROOT 'missing-sdk':(.|
+)*fixture lookup failed(.|
+)*Could not resolve the default macOS SDK

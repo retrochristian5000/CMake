@@ -5,6 +5,8 @@ unset(ENV{CMAKE_OSX_ARCHITECTURES})
 unset(ENV{CMAKE_OSX_DEPLOYMENT_TARGET})
 unset(ENV{SDKROOT})
 
+run_cmake_script(SDKWarnings)
+
 function(run_xcode_cc)
   set(RunCMake_TEST_VARIANT_DESCRIPTION "-xcode")
   if(EXISTS "/usr/include/AvailabilityMacros.h")

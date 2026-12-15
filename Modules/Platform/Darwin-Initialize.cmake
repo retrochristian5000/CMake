@@ -46,6 +46,12 @@ set(CMAKE_EFFECTIVE_SYSTEM_NAME "Apple")
 #----------------------------------------------------------------------------
 # CMAKE_OSX_SYSROOT
 
+if(NOT CMAKE_OSX_SYSROOT AND "x$ENV{SDKROOT}" MATCHES "/" AND
+    NOT IS_DIRECTORY "$ENV{SDKROOT}")
+  message(WARNING "Ignoring SDKROOT environment value:\n $ENV{SDKROOT}\n"
+    "because the directory does not exist. Unset SDKROOT or select an installed SDK.")
+endif()
+
 if(CMAKE_OSX_SYSROOT)
   # Use the existing value without further computation to choose a default.
   set(_CMAKE_OSX_SYSROOT_DEFAULT "${CMAKE_OSX_SYSROOT}")
@@ -78,7 +84,7 @@ set(CMAKE_OSX_SYSROOT "${_CMAKE_OSX_SYSROOT_DEFAULT}" CACHE ${_CMAKE_OSX_SYSROOT
   "The product will be built against the headers and libraries located inside the indicated SDK.")
 
 # Resolves the SDK name into a path
-function(_apple_resolve_sdk_path sdk_name ret)
+function(_apple_resolve_sdk_path sdk_name ret ret_error)
   execute_process(
     COMMAND xcrun -sdk ${sdk_name} --show-sdk-path
     OUTPUT_VARIABLE _stdout
@@ -86,7 +92,14 @@ function(_apple_resolve_sdk_path sdk_name ret)
     ERROR_VARIABLE _stderr
     RESULT_VARIABLE _failed
   )
-  set(${ret} "${_stdout}" PARENT_SCOPE)
+  if(NOT "${_failed}" STREQUAL "0" OR NOT IS_DIRECTORY "${_stdout}")
+    string(STRIP "${_stderr}" _stderr)
+    set(${ret} "" PARENT_SCOPE)
+    set(${ret_error} "xcrun result: ${_failed}; path: '${_stdout}'; ${_stderr}" PARENT_SCOPE)
+  else()
+    set(${ret} "${_stdout}" PARENT_SCOPE)
+    set(${ret_error} "" PARENT_SCOPE)
+  endif()
 endfunction()
 
 function(_apple_resolve_supported_archs_for_sdk_from_system_lib sdk_path ret ret_failed)
@@ -198,9 +211,9 @@ function(_apple_resolve_multi_arch_sysroots)
   string(REPLACE "os" "simulator" _simulator_sdk "${CMAKE_OSX_SYSROOT}")
   set(_sdks "${CMAKE_OSX_SYSROOT};${_simulator_sdk}")
   foreach(sdk ${_sdks})
-    _apple_resolve_sdk_path(${sdk} _sdk_path)
+    _apple_resolve_sdk_path("${sdk}" _sdk_path _sdk_error)
     if(NOT IS_DIRECTORY "${_sdk_path}")
-      message(WARNING "Failed to resolve SDK path for '${sdk}'")
+      message(WARNING "Failed to resolve SDK path for '${sdk}': ${_sdk_error}")
       continue()
     endif()
 
@@ -255,7 +268,11 @@ if(CMAKE_OSX_SYSROOT MATCHES "/")
   set(_CMAKE_OSX_SYSROOT_PATH "${CMAKE_OSX_SYSROOT}")
 elseif(CMAKE_OSX_SYSROOT)
   # This is the name of a SDK.  Transform it to a path.
-  _apple_resolve_sdk_path("${CMAKE_OSX_SYSROOT}" _CMAKE_OSX_SYSROOT_PATH)
+  _apple_resolve_sdk_path("${CMAKE_OSX_SYSROOT}" _CMAKE_OSX_SYSROOT_PATH _sdk_error)
+  if(_sdk_error)
+    message(WARNING "Failed to resolve CMAKE_OSX_SYSROOT '${CMAKE_OSX_SYSROOT}': ${_sdk_error}")
+  endif()
+  unset(_sdk_error)
   # Use the path for non-Xcode generators.
   if(IS_DIRECTORY "${_CMAKE_OSX_SYSROOT_PATH}" AND NOT CMAKE_GENERATOR MATCHES "Xcode")
     set(CMAKE_OSX_SYSROOT "${_CMAKE_OSX_SYSROOT_PATH}")
@@ -277,6 +294,18 @@ if(NOT CMAKE_OSX_SYSROOT)
     RESULT_VARIABLE _result
   )
   unset(_sdk_macosx)
+  if(NOT "${_result}" STREQUAL "0" OR NOT IS_DIRECTORY "${_CMAKE_OSX_SYSROOT_PATH}")
+    get_property(_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
+    if(NOT _in_try_compile AND NOT CMAKE_CROSSCOMPILING AND
+        CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+      string(STRIP "${_stderr}" _stderr)
+      message(WARNING "Could not resolve the default macOS SDK: xcrun result: ${_result}; "
+        "path: '${_CMAKE_OSX_SYSROOT_PATH}'; ${_stderr}. "
+        "The compiler may still supply its own SDK.")
+    endif()
+    unset(_in_try_compile)
+    set(_CMAKE_OSX_SYSROOT_PATH "")
+  endif()
 
   list(APPEND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES_EXCLUDE
     # Without -isysroot, some compiler drivers implicitly pass -L/usr/local/lib
