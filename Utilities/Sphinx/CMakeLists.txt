@@ -29,10 +29,6 @@ option(SPHINX_QTHELP "Build Qt help with Sphinx" OFF)
 option(SPHINX_LATEXPDF "Build PDF help with Sphinx using LaTeX" OFF)
 option(SPHINX_TEXT "Build text help with Sphinx (not installed)" OFF)
 option(SPHINX_INCLUDE_IN_ALL "Build Sphinx documentation by default" ON)
-find_program(SPHINX_EXECUTABLE
-  NAMES sphinx-build
-  DOC "Sphinx Documentation Builder (sphinx-doc.org)"
-  )
 set(SPHINX_FLAGS "" CACHE STRING "Flags to pass to sphinx-build")
 separate_arguments(sphinx_flags UNIX_COMMAND "${SPHINX_FLAGS}")
 
@@ -49,7 +45,13 @@ if(NOT (SPHINX_INFO
   OR SPHINX_LATEXPDF
  ))
   return()
-elseif(NOT SPHINX_EXECUTABLE)
+endif()
+
+find_program(SPHINX_EXECUTABLE
+  NAMES sphinx-build
+  DOC "Sphinx Documentation Builder (sphinx-doc.org)"
+  )
+if(NOT SPHINX_EXECUTABLE)
   message(FATAL_ERROR "SPHINX_EXECUTABLE (sphinx-build) is not found!")
 endif()
 
@@ -317,6 +319,8 @@ if(SPHINX_MAN)
         if(name STREQUAL "ccmake" AND NOT BUILD_CursesDialog)
           set(skip TRUE)
         elseif(name STREQUAL "cmake-gui" AND NOT BUILD_QtDialog)
+          set(skip TRUE)
+        elseif(name STREQUAL "cpack" AND NOT CMake_BUILD_CPACK)
           set(skip TRUE)
         endif()
       endif()

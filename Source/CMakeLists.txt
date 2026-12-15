@@ -1279,163 +1279,165 @@ if(CMake_BUILD_PCH)
   endif()
 endif()
 
-#
-# Build CPackLib
-#
-add_library(
-  CPackLib
-  CPack/cmCPackAPKGenerator.cxx
-  CPack/cmCPackAPKGenerator.h
-  CPack/cmCPackArchiveGenerator.cxx
-  CPack/cmCPackComponentGroup.cxx
-  CPack/cmCPackDebGenerator.cxx
-  CPack/cmCPackDebGenerator.h
-  CPack/cmCPackExternalGenerator.cxx
-  CPack/cmCPackExternalGenerator.h
-  CPack/cmCPackGeneratorFactory.cxx
-  CPack/cmCPackGenerator.cxx
-  CPack/cmCPackLog.cxx
-  CPack/cmCPackInnoSetupGenerator.cxx
-  CPack/cmCPackNSISGenerator.cxx
-  CPack/cmCPackNuGetGenerator.cxx
-  CPack/cmCPackSTGZGenerator.cxx
-  # CPack IFW generator
-  CPack/IFW/cmCPackIFWCommon.cxx
-  CPack/IFW/cmCPackIFWCommon.h
-  CPack/IFW/cmCPackIFWGenerator.cxx
-  CPack/IFW/cmCPackIFWGenerator.h
-  CPack/IFW/cmCPackIFWInstaller.cxx
-  CPack/IFW/cmCPackIFWInstaller.h
-  CPack/IFW/cmCPackIFWPackage.cxx
-  CPack/IFW/cmCPackIFWPackage.h
-  CPack/IFW/cmCPackIFWRepository.cxx
-  CPack/IFW/cmCPackIFWRepository.h
-  )
-target_include_directories(
-  CPackLib
-  PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/CPack"
-    "${CMAKE_CURRENT_BINARY_DIR}/CPack"
-  )
-target_link_libraries(CPackLib PUBLIC CMakeLib)
-
-option(CPACK_ENABLE_FREEBSD_PKG "Add FreeBSD pkg(8) generator to CPack." OFF)
-if(UNIX)
-  target_sources(
+if(CMake_BUILD_CPACK)
+  #
+  # Build CPackLib
+  #
+  add_library(
     CPackLib
-    PRIVATE
-      CPack/cmCPackRPMGenerator.cxx
+    CPack/cmCPackAPKGenerator.cxx
+    CPack/cmCPackAPKGenerator.h
+    CPack/cmCPackArchiveGenerator.cxx
+    CPack/cmCPackComponentGroup.cxx
+    CPack/cmCPackDebGenerator.cxx
+    CPack/cmCPackDebGenerator.h
+    CPack/cmCPackExternalGenerator.cxx
+    CPack/cmCPackExternalGenerator.h
+    CPack/cmCPackGeneratorFactory.cxx
+    CPack/cmCPackGenerator.cxx
+    CPack/cmCPackLog.cxx
+    CPack/cmCPackInnoSetupGenerator.cxx
+    CPack/cmCPackNSISGenerator.cxx
+    CPack/cmCPackNuGetGenerator.cxx
+    CPack/cmCPackSTGZGenerator.cxx
+    # CPack IFW generator
+    CPack/IFW/cmCPackIFWCommon.cxx
+    CPack/IFW/cmCPackIFWCommon.h
+    CPack/IFW/cmCPackIFWGenerator.cxx
+    CPack/IFW/cmCPackIFWGenerator.h
+    CPack/IFW/cmCPackIFWInstaller.cxx
+    CPack/IFW/cmCPackIFWInstaller.h
+    CPack/IFW/cmCPackIFWPackage.cxx
+    CPack/IFW/cmCPackIFWPackage.h
+    CPack/IFW/cmCPackIFWRepository.cxx
+    CPack/IFW/cmCPackIFWRepository.h
     )
+  target_include_directories(
+    CPackLib
+    PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/CPack"
+      "${CMAKE_CURRENT_BINARY_DIR}/CPack"
+    )
+  target_link_libraries(CPackLib PUBLIC CMakeLib)
 
-  # Optionally, try to use pkg(8)
-  if(CPACK_ENABLE_FREEBSD_PKG)
-    # On UNIX, you may find FreeBSD's pkg(8) and attendant
-    # library -- it can be used on FreeBSD, Dragonfly, NetBSD,
-    # OpenBSD and also Linux and OSX. Look for the header and
-    # the library; it's a warning on FreeBSD if they're not
-    # found, and informational on other platforms.
-    find_path(FREEBSD_PKG_INCLUDE_DIRS "pkg.h")
-    if(FREEBSD_PKG_INCLUDE_DIRS)
-      find_library(FREEBSD_PKG_LIBRARIES
-        pkg
-        DOC "FreeBSD pkg(8) library")
-      if(FREEBSD_PKG_LIBRARIES)
-        set(ENABLE_BUILD_FREEBSD_PKG 1)
-        target_sources(CPackLib PRIVATE CPack/cmCPackFreeBSDGenerator.cxx)
-        target_include_directories(CPackLib PUBLIC ${FREEBSD_PKG_INCLUDE_DIRS})
-        target_link_libraries(CPackLib PUBLIC ${FREEBSD_PKG_LIBRARIES})
+  option(CPACK_ENABLE_FREEBSD_PKG "Add FreeBSD pkg(8) generator to CPack." OFF)
+  if(UNIX)
+    target_sources(
+      CPackLib
+      PRIVATE
+        CPack/cmCPackRPMGenerator.cxx
+      )
+
+    # Optionally, try to use pkg(8)
+    if(CPACK_ENABLE_FREEBSD_PKG)
+      # On UNIX, you may find FreeBSD's pkg(8) and attendant
+      # library -- it can be used on FreeBSD, Dragonfly, NetBSD,
+      # OpenBSD and also Linux and OSX. Look for the header and
+      # the library; it's a warning on FreeBSD if they're not
+      # found, and informational on other platforms.
+      find_path(FREEBSD_PKG_INCLUDE_DIRS "pkg.h")
+      if(FREEBSD_PKG_INCLUDE_DIRS)
+        find_library(FREEBSD_PKG_LIBRARIES
+          pkg
+          DOC "FreeBSD pkg(8) library")
+        if(FREEBSD_PKG_LIBRARIES)
+          set(ENABLE_BUILD_FREEBSD_PKG 1)
+          target_sources(CPackLib PRIVATE CPack/cmCPackFreeBSDGenerator.cxx)
+          target_include_directories(CPackLib PUBLIC ${FREEBSD_PKG_INCLUDE_DIRS})
+          target_link_libraries(CPackLib PUBLIC ${FREEBSD_PKG_LIBRARIES})
+        endif()
       endif()
+
+      if(NOT FREEBSD_PKG_INCLUDE_DIRS OR NOT FREEBSD_PKG_LIBRARIES)
+        message(FATAL_ERROR "CPack needs libpkg(3) to produce FreeBSD packages natively.")
+      endif()
+    else()
+      set(FREEBSD_PKG_INCLUDE_DIRS NOTFOUND)
+      set(FREEBSD_PKG_LIBRARIES NOTFOUND)
     endif()
+  endif()
 
-    if(NOT FREEBSD_PKG_INCLUDE_DIRS OR NOT FREEBSD_PKG_LIBRARIES)
-      message(FATAL_ERROR "CPack needs libpkg(3) to produce FreeBSD packages natively.")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(
+      CPackLib
+      PRIVATE
+        CPack/cmCPackAppImageGenerator.cxx
+        CPack/cmCPackAppImageGenerator.h
+      )
+  endif()
+
+  if(CYGWIN)
+    target_sources(
+      CPackLib
+      PRIVATE
+        CPack/cmCPackCygwinBinaryGenerator.cxx
+        CPack/cmCPackCygwinSourceGenerator.cxx
+      )
+    find_package(LibUUID)
+  endif()
+
+  if(WIN32 OR (CYGWIN AND TARGET LibUUID::LibUUID))
+    set(ENABLE_BUILD_WIX_GENERATOR 1)
+    target_sources(
+      CPackLib
+      PRIVATE
+        CPack/WiX/cmCMakeToWixPath.cxx
+        CPack/WiX/cmCMakeToWixPath.h
+        CPack/WiX/cmCPackWIXGenerator.cxx
+        CPack/WiX/cmCPackWIXGenerator.h
+        CPack/WiX/cmWIXAccessControlList.cxx
+        CPack/WiX/cmWIXAccessControlList.h
+        CPack/WiX/cmWIXDirectoriesSourceWriter.cxx
+        CPack/WiX/cmWIXDirectoriesSourceWriter.h
+        CPack/WiX/cmWIXFeaturesSourceWriter.cxx
+        CPack/WiX/cmWIXFeaturesSourceWriter.h
+        CPack/WiX/cmWIXFilesSourceWriter.cxx
+        CPack/WiX/cmWIXFilesSourceWriter.h
+        CPack/WiX/cmWIXPatch.cxx
+        CPack/WiX/cmWIXPatch.h
+        CPack/WiX/cmWIXPatchParser.cxx
+        CPack/WiX/cmWIXPatchParser.h
+        CPack/WiX/cmWIXRichTextFormatWriter.cxx
+        CPack/WiX/cmWIXRichTextFormatWriter.h
+        CPack/WiX/cmWIXShortcut.cxx
+        CPack/WiX/cmWIXShortcut.h
+        CPack/WiX/cmWIXSourceWriter.cxx
+        CPack/WiX/cmWIXSourceWriter.h
+      )
+    target_link_libraries(CPackLib PUBLIC $<TARGET_NAME_IF_EXISTS:LibUUID::LibUUID>)
+  endif()
+
+  if(APPLE)
+    target_sources(
+      CPackLib
+      PRIVATE
+        CPack/cmCPackBundleGenerator.cxx
+        CPack/cmCPackDragNDropGenerator.cxx
+        CPack/cmCPackPKGGenerator.cxx
+        CPack/cmCPackProductBuildGenerator.cxx
+      )
+  endif()
+
+  if(APPLE)
+    # Some compilers produce errors in the CoreServices framework headers.
+    # Ideally such errors should be fixed by either the compiler vendor
+    # or the framework source, but we try to workaround it and build anyway.
+    # If it does not work, build with reduced functionality and warn.
+    check_include_file("CoreServices/CoreServices.h" HAVE_CoreServices)
+    if(HAVE_CoreServices)
+      target_link_libraries(CPackLib PUBLIC "-framework CoreServices")
+    else()
+      message(WARNING "This compiler does not appear to support\n"
+        "  #include <CoreServices/CoreServices.h>\n"
+        "Some CPack functionality may be limited.\n"
+        "See CMakeFiles/CMakeError.log for details of the failure.")
     endif()
-  else()
-    set(FREEBSD_PKG_INCLUDE_DIRS NOTFOUND)
-    set(FREEBSD_PKG_LIBRARIES NOTFOUND)
   endif()
+
+  # Render config header file for CPackLib
+  configure_file(CPack/cmCPackConfigure.h.in CPack/cmCPackConfigure.h)
+
 endif()
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_sources(
-    CPackLib
-    PRIVATE
-      CPack/cmCPackAppImageGenerator.cxx
-      CPack/cmCPackAppImageGenerator.h
-    )
-endif()
-
-if(CYGWIN)
-  target_sources(
-    CPackLib
-    PRIVATE
-      CPack/cmCPackCygwinBinaryGenerator.cxx
-      CPack/cmCPackCygwinSourceGenerator.cxx
-    )
-  find_package(LibUUID)
-endif()
-
-if(WIN32 OR (CYGWIN AND TARGET LibUUID::LibUUID))
-  set(ENABLE_BUILD_WIX_GENERATOR 1)
-  target_sources(
-    CPackLib
-    PRIVATE
-      CPack/WiX/cmCMakeToWixPath.cxx
-      CPack/WiX/cmCMakeToWixPath.h
-      CPack/WiX/cmCPackWIXGenerator.cxx
-      CPack/WiX/cmCPackWIXGenerator.h
-      CPack/WiX/cmWIXAccessControlList.cxx
-      CPack/WiX/cmWIXAccessControlList.h
-      CPack/WiX/cmWIXDirectoriesSourceWriter.cxx
-      CPack/WiX/cmWIXDirectoriesSourceWriter.h
-      CPack/WiX/cmWIXFeaturesSourceWriter.cxx
-      CPack/WiX/cmWIXFeaturesSourceWriter.h
-      CPack/WiX/cmWIXFilesSourceWriter.cxx
-      CPack/WiX/cmWIXFilesSourceWriter.h
-      CPack/WiX/cmWIXPatch.cxx
-      CPack/WiX/cmWIXPatch.h
-      CPack/WiX/cmWIXPatchParser.cxx
-      CPack/WiX/cmWIXPatchParser.h
-      CPack/WiX/cmWIXRichTextFormatWriter.cxx
-      CPack/WiX/cmWIXRichTextFormatWriter.h
-      CPack/WiX/cmWIXShortcut.cxx
-      CPack/WiX/cmWIXShortcut.h
-      CPack/WiX/cmWIXSourceWriter.cxx
-      CPack/WiX/cmWIXSourceWriter.h
-    )
-  target_link_libraries(CPackLib PUBLIC $<TARGET_NAME_IF_EXISTS:LibUUID::LibUUID>)
-endif()
-
-if(APPLE)
-  target_sources(
-    CPackLib
-    PRIVATE
-      CPack/cmCPackBundleGenerator.cxx
-      CPack/cmCPackDragNDropGenerator.cxx
-      CPack/cmCPackPKGGenerator.cxx
-      CPack/cmCPackProductBuildGenerator.cxx
-    )
-endif()
-
-if(APPLE)
-  # Some compilers produce errors in the CoreServices framework headers.
-  # Ideally such errors should be fixed by either the compiler vendor
-  # or the framework source, but we try to workaround it and build anyway.
-  # If it does not work, build with reduced functionality and warn.
-  check_include_file("CoreServices/CoreServices.h" HAVE_CoreServices)
-  if(HAVE_CoreServices)
-    target_link_libraries(CPackLib PUBLIC "-framework CoreServices")
-  else()
-    message(WARNING "This compiler does not appear to support\n"
-      "  #include <CoreServices/CoreServices.h>\n"
-      "Some CPack functionality may be limited.\n"
-      "See CMakeFiles/CMakeError.log for details of the failure.")
-  endif()
-endif()
-
-# Render config header file for CPackLib
-configure_file(CPack/cmCPackConfigure.h.in CPack/cmCPackConfigure.h)
-
 
 # Build CMake executable
 add_executable(cmake cmakemain.cxx cmcmd.cxx cmcmd.h)
@@ -1448,15 +1450,17 @@ target_link_libraries(ctest PRIVATE CTestLib ManifestLib)
 list(APPEND _tools ctest)
 
 # Build CPack executable
-add_executable(cpack CPack/cpack.cxx)
-target_link_libraries(cpack PRIVATE CPackLib ManifestLib)
-list(APPEND _tools cpack)
+if(CMake_BUILD_CPACK)
+  add_executable(cpack CPack/cpack.cxx)
+  target_link_libraries(cpack PRIVATE CPackLib ManifestLib)
+  list(APPEND _tools cpack)
+endif()
 
 if(MSVC)
   # Many runs of these tools, such as most "cmake -E" commands, use none
   # of these system libraries.  Load them on first use instead of at
   # start-up.
-  foreach(tool IN ITEMS cmake ctest cpack)
+  foreach(tool IN LISTS _tools)
     foreach(dll IN ITEMS bcrypt crypt32 dbghelp iphlpapi ole32 oleaut32
                          powrprof psapi secur32 shell32 user32 ws2_32)
       target_link_options(${tool} PRIVATE "-DELAYLOAD:${dll}.dll")

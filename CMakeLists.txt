@@ -455,6 +455,11 @@ include(Source/CMakeVersion.cmake)
 
 include(CTest)
 
+option(CMake_BUILD_CPACK "Build the CPack packaging executable" ON)
+if(NOT CMake_TEST_EXTERNAL_CMAKE AND NOT CMake_BUILD_CPACK AND BUILD_TESTING)
+  message(FATAL_ERROR "CMake_BUILD_CPACK=OFF requires BUILD_TESTING=OFF because the CMake test suite uses CPack.")
+endif()
+
 # Set up test-time configuration.
 set_property(DIRECTORY APPEND PROPERTY
   TEST_INCLUDE_FILES "${CMake_BINARY_DIR}/Tests/EnforceConfig.cmake")

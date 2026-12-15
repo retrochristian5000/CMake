@@ -14,6 +14,11 @@ if(CMake_INSTALL_DEPENDENCIES)
   include(InstallRequiredSystemLibraries)
 endif()
 
+# Runtime dependency installation above is independent of packaging CMake.
+if(NOT CMake_BUILD_CPACK)
+  return()
+endif()
+
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/LICENSE.txt")
 file(READ "${CMake_LICENSE_FILE}" license_text)
 string(REPLACE "`Contributors <CONTRIBUTORS.rst>`_" "Contributors" license_text "${license_text}")
