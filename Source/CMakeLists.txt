@@ -1460,7 +1460,10 @@ if(MSVC)
   # Many runs of these tools, such as most "cmake -E" commands, use none
   # of these system libraries.  Load them on first use instead of at
   # start-up.
-  foreach(tool IN LISTS _tools)
+  foreach(tool IN ITEMS cmake ctest cpack)
+    if(NOT TARGET ${tool})
+      continue()
+    endif()
     foreach(dll IN ITEMS bcrypt crypt32 dbghelp iphlpapi ole32 oleaut32
                          powrprof psapi secur32 shell32 user32 ws2_32)
       target_link_options(${tool} PRIVATE "-DELAYLOAD:${dll}.dll")
