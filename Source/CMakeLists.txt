@@ -1112,7 +1112,7 @@ if(CMake_BUILD_PCH)
     "$<$<COMPILE_LANGUAGE:CXX>:<sstream$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<iomanip$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
-    "$<$<COMPILE_LANGUAGE:CXX>:<cm3p/cppdap/protocol.h$<ANGLE-R>>"
+    "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${CMake_ENABLE_DEBUGGER}>>:<cm3p/cppdap/protocol.h$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:cmMakefile.h>"
     "$<$<COMPILE_LANGUAGE:CXX>:cmGlobalGenerator.h>"
     "$<$<COMPILE_LANGUAGE:CXX>:cmLocalGenerator.h>"
