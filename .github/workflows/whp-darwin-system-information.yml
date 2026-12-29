@@ -1,0 +1,35 @@
+name: WHP Darwin system information
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'Source/kwsys/SystemInformation.cxx'
+      - 'Source/kwsys/testSystemInformation.cxx'
+      - '.github/workflows/whp-darwin-system-information.yml'
+  pull_request:
+    paths:
+      - 'Source/kwsys/SystemInformation.cxx'
+      - 'Source/kwsys/testSystemInformation.cxx'
+      - '.github/workflows/whp-darwin-system-information.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  system-information:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure KWSys without a full CMake rebuild
+        run: cmake -S Source/kwsys -B build-kwsys -DBUILD_TESTING=ON
+      - name: Compile system information tests
+        run: cmake --build build-kwsys --parallel 2 --target kwsysTestsCxx
+      - name: Verify native memory and CPU queries
+        run: ctest --test-dir build-kwsys --output-on-failure -R '^kwsys.testSystemInformation$'

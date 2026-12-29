@@ -11,6 +11,12 @@
 
 #include <iostream>
 
+#if defined(__APPLE__)
+#  include <cstdlib>
+#  include <mach/mach.h>
+#  include <string>
+#endif
+
 #define printMethod(info, m) std::cout << #m << ": " << info.m() << "\n"
 
 #define printMethod2(info, m, unit)                                           \
@@ -18,6 +24,57 @@
 
 #define printMethod3(info, m, unit)                                           \
   std::cout << #m << ": " << info.m << " " << unit << "\n"
+
+#if defined(__APPLE__)
+namespace {
+bool TestDarwinNativeMemory(kwsys::SystemInformation& info)
+{
+  // Ensure the native code does not need PATH, vm_stat, ps or their output.
+  char const* path = std::getenv("PATH");
+  bool const hadPath = path != nullptr;
+  std::string const savedPath = hadPath ? path : "";
+  if (setenv("PATH", "/__kwsys_missing_path__", 1) != 0) {
+    return false;
+  }
+
+  mach_port_t const host = mach_host_self();
+  mach_port_urefs_t before = 0;
+  mach_port_urefs_t after = 0;
+  bool ok = host != MACH_PORT_NULL &&
+    mach_port_get_refs(mach_task_self(), host, MACH_PORT_RIGHT_SEND, &before) ==
+      KERN_SUCCESS;
+  for (int i = 0; i < 8; ++i) {
+    info.RunMemoryCheck();
+    long long const total = info.GetHostMemoryTotal();
+    long long const used = info.GetHostMemoryUsed();
+    long long const process = info.GetProcMemoryUsed();
+    if (total <= 0 || used <= 0 || used > total || process <= 0 ||
+        info.GetTotalPhysicalMemory() == 0 ||
+        info.GetAvailablePhysicalMemory() > info.GetTotalPhysicalMemory()) {
+      std::cerr << "Invalid Darwin memory query: total=" << total
+                << ", used=" << used << ", process=" << process << "\n";
+      ok = false;
+    }
+  }
+  if (host != MACH_PORT_NULL) {
+    if (mach_port_get_refs(mach_task_self(), host, MACH_PORT_RIGHT_SEND,
+                           &after) != KERN_SUCCESS ||
+        before != after) {
+      std::cerr << "Darwin memory query leaked host send rights: " << before
+                << " -> " << after << "\n";
+      ok = false;
+    }
+    mach_port_deallocate(mach_task_self(), host);
+  }
+  if (hadPath) {
+    ok = setenv("PATH", savedPath.c_str(), 1) == 0 && ok;
+  } else {
+    ok = unsetenv("PATH") == 0 && ok;
+  }
+  return ok;
+}
+}
+#endif
 
 int testSystemInformation(int, char*[])
 {
@@ -27,6 +84,11 @@ int testSystemInformation(int, char*[])
   info.RunCPUCheck();
   info.RunOSCheck();
   info.RunMemoryCheck();
+#if defined(__APPLE__)
+  if (!TestDarwinNativeMemory(info)) {
+    return 1;
+  }
+#endif
   printMethod(info, GetOSName);
   printMethod(info, GetOSIsLinux);
   printMethod(info, GetOSIsApple);

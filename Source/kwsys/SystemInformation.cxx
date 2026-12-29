@@ -46,6 +46,8 @@
 #include <algorithm>
 #include <bitset>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -114,6 +116,7 @@ using siginfo_t = int;
 #  include <mach/host_info.h>
 #  include <mach/mach.h>
 #  include <mach/mach_types.h>
+#  include <mach/task_info.h>
 #  include <mach/vm_statistics.h>
 #  include <netdb.h>
 #  include <netinet/in.h>
@@ -1025,7 +1028,7 @@ void SystemInformation::RunMemoryCheck()
 // Hide implementation details in an anonymous namespace.
 namespace {
 // *****************************************************************************
-#if defined(__linux) || defined(__APPLE__) || defined(__CYGWIN__)
+#if defined(__linux) || defined(__CYGWIN__)
 int LoadLines(FILE* file, std::vector<std::string>& lines)
 {
   // Load each line in the given file into a the vector.
@@ -1055,7 +1058,6 @@ int LoadLines(FILE* file, std::vector<std::string>& lines)
   return nRead;
 }
 
-#  if defined(__linux) || defined(__CYGWIN__)
 // *****************************************************************************
 int LoadLines(char const* fileName, std::vector<std::string>& lines)
 {
@@ -1067,7 +1069,6 @@ int LoadLines(char const* fileName, std::vector<std::string>& lines)
   fclose(file);
   return nRead;
 }
-#  endif
 
 // ****************************************************************************
 template <typename T>
@@ -1125,29 +1126,106 @@ int GetFieldFromFile(char const* fileName, char const* fieldName, T& value)
 
 // ****************************************************************************
 #if defined(__APPLE__)
+// A successful sysctl can return fewer bytes than the caller expected.
+// Never leave a previous query's high bits in a reused integer.
 template <typename T>
-int GetFieldsFromCommand(char const* command, char const** fieldNames,
-                         T* values)
+int DarwinSysctlExact(char const* name, T* value)
 {
-  FILE* file = popen(command, "r");
-  if (!file) {
+  T result{};
+  size_t len = sizeof(result);
+  int const err = sysctlbyname(name, &result, &len, nullptr, 0);
+  if (err != 0) {
+    return err;
+  }
+  if (len != sizeof(result)) {
     return -1;
   }
-  std::vector<std::string> fields;
-  int nl = LoadLines(file, fields);
-  pclose(file);
-  if (nl == 0) {
-    return -1;
-  }
-  int i = 0;
-  while (fieldNames[i]) {
-    int ierr = NameValue(fields, fieldNames[i], values[i]);
-    if (ierr) {
-      return -(i + 2);
-    }
-    i += 1;
-  }
+  *value = result;
   return 0;
+}
+
+struct DarwinHostMemory
+{
+  long long AvailableKiB;
+  long long UsedKiB;
+};
+
+bool QueryDarwinHostMemory(DarwinHostMemory& memory)
+{
+  // host_page_size matches the host VM counters, unlike a process page size
+  // that may vary under translation. Release the send right on every path.
+  mach_port_t const host = mach_host_self();
+  if (host == MACH_PORT_NULL) {
+    return false;
+  }
+  vm_size_t pageSize = 0;
+  kern_return_t result = host_page_size(host, &pageSize);
+#  if defined(HOST_VM_INFO64) &&                                               \
+    (!defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) ||                 \
+     __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 1060)
+  vm_statistics64_data_t stats{};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (result == KERN_SUCCESS) {
+    result = host_statistics64(host, HOST_VM_INFO64,
+                               reinterpret_cast<host_info64_t>(&stats),
+                               &count);
+  }
+#  else
+  // Older SDKs/deployment targets only provide the original VM information.
+  vm_statistics_data_t stats{};
+  mach_msg_type_number_t count = HOST_VM_INFO_COUNT;
+  if (result == KERN_SUCCESS) {
+    result = host_statistics(host, HOST_VM_INFO,
+                             reinterpret_cast<host_info_t>(&stats), &count);
+  }
+#  endif
+  mach_port_deallocate(mach_task_self(), host);
+  // Only the first four counters are needed. Old kernels may return a
+  // shorter revision of the structure even with a newer SDK.
+  constexpr size_t required =
+    (offsetof(decltype(stats), wire_count) + sizeof(stats.wire_count)) /
+    sizeof(integer_t);
+  if (result != KERN_SUCCESS || count < required || pageSize == 0) {
+    return false;
+  }
+  // Widen before adding page counters. Preserve the existing free+inactive
+  // and active+wired definitions (not a new memory-pressure heuristic).
+  uint64_t const available =
+    static_cast<uint64_t>(stats.free_count) + stats.inactive_count;
+  uint64_t const used =
+    static_cast<uint64_t>(stats.active_count) + stats.wire_count;
+  uint64_t const maxPages = std::numeric_limits<uint64_t>::max() / pageSize;
+  if (available > maxPages || used > maxPages) {
+    return false;
+  }
+  memory.AvailableKiB = static_cast<long long>(available * pageSize / 1024);
+  memory.UsedKiB = static_cast<long long>(used * pageSize / 1024);
+  return true;
+}
+
+long long QueryDarwinProcessMemory()
+{
+#  if defined(MACH_TASK_BASIC_INFO)
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  kern_return_t const result = task_info(
+    mach_task_self(), MACH_TASK_BASIC_INFO,
+    reinterpret_cast<task_info_t>(&info), &count);
+  if (result != KERN_SUCCESS || count < MACH_TASK_BASIC_INFO_COUNT) {
+    return -1;
+  }
+#  else
+  task_basic_info_data_t info{};
+  mach_msg_type_number_t count = TASK_BASIC_INFO_COUNT;
+  kern_return_t const result = task_info(
+    mach_task_self(), TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info),
+    &count);
+  if (result != KERN_SUCCESS || count < TASK_BASIC_INFO_COUNT) {
+    return -1;
+  }
+#  endif
+  // Mach reports current resident bytes, matching ps -o rss in KiB.
+  return static_cast<long long>(info.resident_size / 1024);
 }
 #endif
 
@@ -3946,9 +4024,8 @@ long long SystemInformationImplementation::GetHostMemoryTotal()
   }
   return memTotal;
 #elif defined(__APPLE__)
-  uint64_t mem;
-  size_t len = sizeof(mem);
-  int ierr = sysctlbyname("hw.memsize", &mem, &len, nullptr, 0);
+  uint64_t mem = 0;
+  int ierr = DarwinSysctlExact("hw.memsize", &mem);
   if (ierr) {
     return -1;
   }
@@ -4086,19 +4163,8 @@ long long SystemInformationImplementation::GetHostMemoryUsed()
   long long& memAvail = values2[1];
   return memTotal - memAvail;
 #elif defined(__APPLE__)
-  long long psz = getpagesize();
-  if (psz < 1) {
-    return -1;
-  }
-  char const* names[3] = { "Pages wired down:", "Pages active:", nullptr };
-  long long values[2] = { 0 };
-  int ierr = GetFieldsFromCommand("vm_stat", names, values);
-  if (ierr) {
-    return -1;
-  }
-  long long& vmWired = values[0];
-  long long& vmActive = values[1];
-  return ((vmActive + vmWired) * psz) / 1024;
+  DarwinHostMemory memory{};
+  return QueryDarwinHostMemory(memory) ? memory.UsedKiB : -1;
 #else
   return 0;
 #endif
@@ -4132,33 +4198,7 @@ long long SystemInformationImplementation::GetProcMemoryUsed()
   }
   return memUsed;
 #elif defined(__APPLE__)
-  long long memUsed = 0;
-  pid_t pid = getpid();
-  std::ostringstream oss;
-  oss << "ps -o rss= -p " << pid;
-  FILE* file = popen(oss.str().c_str(), "r");
-  if (!file) {
-    return -1;
-  }
-  oss.str("");
-  while (!feof(file) && !ferror(file)) {
-    char buf[256] = { '\0' };
-    errno = 0;
-    size_t nRead = fread(buf, 1, 256, file);
-    if (ferror(file) && (errno == EINTR)) {
-      clearerr(file);
-    }
-    if (nRead)
-      oss << buf;
-  }
-  int ierr = ferror(file);
-  pclose(file);
-  if (ierr) {
-    return -2;
-  }
-  std::istringstream iss(oss.str());
-  iss >> memUsed;
-  return memUsed;
+  return QueryDarwinProcessMemory();
 #else
   return 0;
 #endif
@@ -4837,28 +4877,6 @@ unsigned int SystemInformationImplementation::GetNumberOfPhysicalCPU() const
   return this->NumberOfPhysicalCPU;
 }
 
-#if defined(__APPLE__)
-static int kw_sysctlbyname_int32(char const* name, int32_t* value)
-{
-  size_t len = sizeof(int32_t);
-  int err = sysctlbyname(name, value, &len, nullptr, 0);
-  if (err == 0) {
-    assert(len == sizeof(int32_t));
-  }
-  return err;
-}
-
-static int kw_sysctlbyname_int64(char const* name, int64_t* value)
-{
-  size_t len = sizeof(int64_t);
-  int err = sysctlbyname(name, value, &len, nullptr, 0);
-  if (err == 0) {
-    assert(len == sizeof(int64_t));
-  }
-  return err;
-}
-#endif
-
 /** For Apple use sysctlbyname calls to find system info */
 bool SystemInformationImplementation::ParseSysCtl()
 {
@@ -4870,24 +4888,17 @@ bool SystemInformationImplementation::ParseSysCtl()
   size_t len;
 
   this->TotalPhysicalMemory = 0;
-  err = kw_sysctlbyname_int64("hw.memsize", &tempInt64);
-  if (err == 0) {
-    this->TotalPhysicalMemory = static_cast<size_t>(tempInt64 / 1024 / 1024);
+  long long const totalKiB = this->GetHostMemoryTotal();
+  if (totalKiB > 0) {
+    this->TotalPhysicalMemory = static_cast<size_t>(totalKiB / 1024);
   }
 
   this->AvailablePhysicalMemory = 0;
-  vm_statistics_data_t vmstat;
-  mach_msg_type_number_t count = HOST_VM_INFO_COUNT;
-  if (host_statistics(mach_host_self(), HOST_VM_INFO,
-                      reinterpret_cast<host_info_t>(&vmstat),
-                      &count) == KERN_SUCCESS) {
-    err = kw_sysctlbyname_int64("hw.pagesize", &tempInt64);
-    if (err == 0) {
-      int64_t available_memory =
-        (vmstat.free_count + vmstat.inactive_count) * tempInt64;
-      this->AvailablePhysicalMemory =
-        static_cast<size_t>(available_memory / 1024 / 1024);
-    }
+  DarwinHostMemory memory{};
+  if (QueryDarwinHostMemory(memory)) {
+    long long const availableKiB =
+      totalKiB > 0 ? min(totalKiB, memory.AvailableKiB) : memory.AvailableKiB;
+    this->AvailablePhysicalMemory = static_cast<size_t>(availableKiB / 1024);
   }
 
   // Virtual memory.
@@ -4900,7 +4911,7 @@ bool SystemInformationImplementation::ParseSysCtl()
   struct xsw_usage swap;
   len = sizeof(swap);
   err = sysctl(mib, miblen, &swap, &len, nullptr, 0);
-  if (err == 0) {
+  if (err == 0 && len == sizeof(swap)) {
     this->AvailableVirtualMemory =
       static_cast<size_t>(swap.xsu_avail / 1024 / 1024);
     this->TotalVirtualMemory =
@@ -4910,25 +4921,25 @@ bool SystemInformationImplementation::ParseSysCtl()
 
   // CPU Info
   this->NumberOfPhysicalCPU = 1;
-  err = kw_sysctlbyname_int32("hw.physicalcpu", &tempInt32);
+  err = DarwinSysctlExact("hw.physicalcpu", &tempInt32);
   if (err == 0) {
     this->NumberOfPhysicalCPU = tempInt32;
   }
 
   this->NumberOfLogicalCPU = 1;
-  err = kw_sysctlbyname_int32("hw.logicalcpu", &tempInt32);
+  err = DarwinSysctlExact("hw.logicalcpu", &tempInt32);
   if (err == 0) {
     this->NumberOfLogicalCPU = tempInt32;
   }
 
   this->Features.ExtendedFeatures.LogicalProcessorsPerPhysical = 1;
-  err = kw_sysctlbyname_int32("machdep.cpu.cores_per_package", &tempInt32);
+  err = DarwinSysctlExact("machdep.cpu.cores_per_package", &tempInt32);
   if (err == 0) {
     this->Features.ExtendedFeatures.LogicalProcessorsPerPhysical = tempInt32;
   }
 
   this->CPUSpeedInMHz = 0;
-  err = kw_sysctlbyname_int64("hw.cpufrequency", &tempInt64);
+  err = DarwinSysctlExact("hw.cpufrequency", &tempInt64);
   if (err == 0) {
     this->CPUSpeedInMHz = static_cast<float>(tempInt64) / 1000000.0f;
   }
@@ -4940,7 +4951,7 @@ bool SystemInformationImplementation::ParseSysCtl()
   this->ChipID.Family = 0;
   this->ChipID.Model = 0;
   this->ChipID.Revision = 0;
-  err = kw_sysctlbyname_int32("machdep.cpu.family", &tempInt32);
+  err = DarwinSysctlExact("machdep.cpu.family", &tempInt32);
   if (err != 0) // Go back to names we know but are less descriptive
   {
     ::memset(tempBuff, 0, sizeof(tempBuff));
@@ -4951,12 +4962,12 @@ bool SystemInformationImplementation::ParseSysCtl()
       if (machineBuf.find("Power") != std::string::npos) {
         this->ChipID.Vendor = "IBM";
 
-        err = kw_sysctlbyname_int32("hw.cputype", &tempInt32);
+        err = DarwinSysctlExact("hw.cputype", &tempInt32);
         if (err == 0) {
           this->ChipID.Family = tempInt32;
         }
 
-        err = kw_sysctlbyname_int32("hw.cpusubtype", &tempInt32);
+        err = DarwinSysctlExact("hw.cpusubtype", &tempInt32);
         if (err == 0) {
           this->ChipID.Model = tempInt32;
         }
@@ -4967,7 +4978,7 @@ bool SystemInformationImplementation::ParseSysCtl()
 
         this->FindManufacturer();
 
-        err = kw_sysctlbyname_int32("hw.optional.floatingpoint", &tempInt32);
+        err = DarwinSysctlExact("hw.optional.floatingpoint", &tempInt32);
         if (err == 0) {
           this->Features.HasFPU = static_cast<bool>(tempInt32);
         }
@@ -4975,7 +4986,7 @@ bool SystemInformationImplementation::ParseSysCtl()
     }
   } else {
     // Should be an Intel Chip.
-    err = kw_sysctlbyname_int32("machdep.cpu.family", &tempInt32);
+    err = DarwinSysctlExact("machdep.cpu.family", &tempInt32);
     if (err == 0) {
       this->ChipID.Family = tempInt32;
     }
@@ -4990,13 +5001,13 @@ bool SystemInformationImplementation::ParseSysCtl()
     this->FindManufacturer();
 
     // Chip Model
-    err = kw_sysctlbyname_int32("machdep.cpu.model", &tempInt32);
+    err = DarwinSysctlExact("machdep.cpu.model", &tempInt32);
     if (err == 0) {
       this->ChipID.Model = tempInt32;
     }
 
     // Chip Stepping
-    err = kw_sysctlbyname_int32("machdep.cpu.stepping", &tempInt32);
+    err = DarwinSysctlExact("machdep.cpu.stepping", &tempInt32);
     if (err == 0) {
       this->ChipID.Revision = tempInt32;
     }
@@ -5070,14 +5081,14 @@ bool SystemInformationImplementation::ParseSysCtl()
 
   // L1 Cache size
   this->Features.L1CacheSize = 0;
-  err = kw_sysctlbyname_int64("hw.l1icachesize", &tempInt64);
+  err = DarwinSysctlExact("hw.l1icachesize", &tempInt64);
   if (err == 0) {
     this->Features.L1CacheSize = static_cast<int>(tempInt64);
   }
 
   // L2 Cache size
   this->Features.L2CacheSize = 0;
-  err = kw_sysctlbyname_int64("hw.l2cachesize", &tempInt64);
+  err = DarwinSysctlExact("hw.l2cachesize", &tempInt64);
   if (err == 0) {
     this->Features.L2CacheSize = static_cast<int>(tempInt64);
   }
