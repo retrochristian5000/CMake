@@ -25,6 +25,7 @@ endfunction()
 
 # include Generic system information
 include(CMakeGenericSystem)
+include(CMakeWHPBuildShell)
 
 # 2. now include SystemName.cmake file to set the system specific information
 set(CMAKE_SYSTEM_INFO_FILE Platform/${CMAKE_SYSTEM_NAME})

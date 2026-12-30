@@ -699,8 +699,19 @@ void cmLocalUnixMakefileGenerator3::WriteMakeVariables(
   } else {
 #if !defined(__VMS)
     makefileStream << "# The shell in which to execute make rules.\n"
-                      "SHELL = /bin/sh\n"
-                      "\n";
+                      "SHELL = ";
+    std::string const shell =
+      this->GetMakefile()->GetSafeDefinition("CMAKE_WHP_BUILD_SHELL_EFFECTIVE");
+    if (shell.empty()) {
+      makefileStream << "/bin/sh";
+    } else {
+      makefileStream << this->ConvertToOutputFormat(
+        shell, cmOutputConverter::SHELL);
+      if (this->GetMakefile()->IsOn("CMAKE_WHP_BUILD_SHELL_IS_BASH")) {
+        makefileStream << " --posix";
+      }
+    }
+    makefileStream << "\n\n";
 #endif
   }
 

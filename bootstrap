@@ -1923,7 +1923,27 @@ if test "${cmake_bootstrap_generator}" = "Ninja"; then
   echo "build cmake: link ${objs}" >> "${cmake_bootstrap_dir}/build.ninja"
   echo "  libs = ${libs}" >> "${cmake_bootstrap_dir}/build.ninja"
 else
-  echo "cmake: ${objs}" > "${cmake_bootstrap_dir}/Makefile"
+  : > "${cmake_bootstrap_dir}/Makefile"
+  if test "$cmake_system_darwin" = true &&
+     test -n "${WHP_BUILD_BASH:-${CONFIG_SHELL:-}}"; then
+    cmake_bootstrap_shell=${WHP_BUILD_BASH:-$CONFIG_SHELL}
+    # The Makefile's commands are POSIX; the selected GNU Bash can implement
+    # them without sending every recipe through Apple's system sh.
+    cmake_bootstrap_shell_probe=$(env -u BASH_ENV -u ENV -u POSIXLY_CORRECT \
+      -u SHELLOPTS -u BASHOPTS -u ZDOTDIR "$cmake_bootstrap_shell" -c \
+      'words="one two"; set -- $words; test "$#" = 2 || exit 1
+       if test -n "${BASH_VERSION:-}"; then printf bash; else printf posix; fi') ||
+      die "CMake bootstrap shell is not usable: $cmake_bootstrap_shell"
+    case "$cmake_bootstrap_shell_probe" in
+      bash) cmake_bootstrap_shell_mode=' --posix' ;;
+      posix) cmake_bootstrap_shell_mode= ;;
+      *) die "CMake bootstrap shell failed its POSIX probe: $cmake_bootstrap_shell" ;;
+    esac
+    cmake_bootstrap_shell_escaped=$(printf '%s' "$cmake_bootstrap_shell" |
+      sed -e "s/'/'\\\\''/g" -e 's/[$]/$$/g' -e 's/#/\\#/g')
+    printf "SHELL = '%s'%s\n" "$cmake_bootstrap_shell_escaped" "$cmake_bootstrap_shell_mode" >> "${cmake_bootstrap_dir}/Makefile"
+  fi
+  echo "cmake: ${objs}" >> "${cmake_bootstrap_dir}/Makefile"
   echo "${tab}${cmake_cxx_compiler} ${cmake_ld_flags} ${cmake_cxx_flags} ${objs} ${libs} -o cmake" >> "${cmake_bootstrap_dir}/Makefile"
 fi
 for a in ${CMAKE_CXX_SOURCES}; do

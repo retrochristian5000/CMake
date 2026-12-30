@@ -529,11 +529,20 @@ std::string cmLocalNinjaGenerator::BuildCommandLine(
     if (cmdLinesTotal > cmSystemTools::CalculateCommandLineLengthLimit() / 2) {
       std::string const scriptPath = this->WriteCommandScript(
         cmdLines, outputConfig, commandConfig, customStep, target);
-      std::string cmd
+      std::string cmd;
 #ifndef _WIN32
-        = "/bin/sh "
+      std::string const shell =
+        this->GetMakefile()->GetSafeDefinition("CMAKE_WHP_BUILD_SHELL_EFFECTIVE");
+      if (shell.empty()) {
+        cmd = "/bin/sh ";
+      } else {
+        cmd = this->ConvertToOutputFormat(shell, cmOutputConverter::SHELL);
+        if (this->GetMakefile()->IsOn("CMAKE_WHP_BUILD_SHELL_IS_BASH")) {
+          cmd += " --posix";
+        }
+        cmd += ' ';
+      }
 #endif
-        ;
       cmd += this->ConvertToOutputFormat(
         this->GetGlobalNinjaGenerator()->ConvertToNinjaPath(scriptPath),
         cmOutputConverter::SHELL);
