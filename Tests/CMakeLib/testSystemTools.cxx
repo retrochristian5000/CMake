@@ -8,6 +8,10 @@
 
 #include <stddef.h>
 
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
+
 #include "cmSystemTools.h"
 
 #include "testCommon.h"
@@ -162,6 +166,36 @@ static bool testMakeTempDirectory()
   return true;
 }
 
+static bool testCommandLineLimit()
+{
+  std::cout << "testCommandLineLimit()\n";
+#if !defined(_WIN32) && defined(_SC_ARG_MAX)
+  long const argMax = sysconf(_SC_ARG_MAX);
+  if (argMax < 65536 || argMax > 8 * 1024 * 1024) {
+    return true;
+  }
+
+  // A large inherited environment must shrink the budget even on Linux,
+  // where a small environment is hidden by the per-string limit.
+  cmSystemTools::SaveRestoreEnvironment restore;
+  std::string const value(16384, 'x');
+  for (long i = 0; i < (argMax - 32768) / 16384; ++i) {
+    ASSERT_TRUE(cmSystemTools::PutEnv(
+      "CMAKE_TEST_ARG_BUDGET_" + std::to_string(i) + "=" + value));
+  }
+  size_t const limit = cmSystemTools::CalculateCommandLineLengthLimit();
+  ASSERT_TRUE(limit > 0 && limit <= 65536);
+
+  // An exhausted budget must not become the unknown/unlimited sentinel.
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_TRUE(cmSystemTools::PutEnv(
+      "CMAKE_TEST_ARG_OVERFLOW_" + std::to_string(i) + "=" + value));
+  }
+  ASSERT_EQUAL(cmSystemTools::CalculateCommandLineLengthLimit(), size_t{ 1 });
+#endif
+  return true;
+}
+
 int testSystemTools(int /*unused*/, char* /*unused*/[])
 {
   return runTests({
@@ -170,5 +204,6 @@ int testSystemTools(int /*unused*/, char* /*unused*/[])
     testStrVersCmp,
     testRelativeIfUnder,
     testMakeTempDirectory,
+    testCommandLineLimit,
   });
 }

@@ -1,0 +1,39 @@
+name: WHP CMake generator command budget
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'Source/cmSystemTools.*'
+      - 'Source/cmGlobalNinjaGenerator.cxx'
+      - 'Source/cmFastbuildTargetGenerator.cxx'
+      - 'Tests/CMakeLib/testSystemTools.cxx'
+      - 'Tests/WHP/check-large-ninja-generation.py'
+      - '.github/workflows/whp-generator-command-budget.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generator:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+            -DBUILD_TESTING=ON -DCMake_ENABLE_DEBUGGER=OFF \
+            -DCMake_ENABLE_INSTRUMENTATION=OFF
+      - name: Build CMake and system tools tests
+        run: cmake --build build --parallel 4 --target cmake CMakeLibTests
+      - name: Test actual host command-line limits
+        run: ctest --test-dir build --output-on-failure -R '^CMakeLib.testSystemTools$'
+      - name: Generate and build a large Ninja project
+        run: python3 Tests/WHP/check-large-ninja-generation.py build/bin/cmake "$(command -v ninja)"

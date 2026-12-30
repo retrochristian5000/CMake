@@ -77,6 +77,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,7 @@
 #include <ctime>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <random>
 #include <utility>
@@ -785,42 +787,55 @@ bool cmSystemTools::SplitProgramFromArgs(std::string const& command,
 
 std::size_t cmSystemTools::CalculateCommandLineLengthLimit()
 {
-  size_t sz =
 #ifdef _WIN32
-    // There's a maximum of 65536 bytes and thus 32768 WCHARs on Windows
-    // However, cmd.exe itself can only handle 8191 WCHARs and Ninja for
-    // example uses it to spawn processes.
-    size_t(8191);
-#elif defined(__linux)
-    // MAX_ARG_STRLEN is the maximum length of a string permissible for
-    // the execve() syscall on Linux. It's defined as (PAGE_SIZE * 32)
-    // in Linux's binfmts.h
-    static_cast<size_t>(sysconf(_SC_PAGESIZE) * 32);
+  // cmd.exe can only handle 8191 WCHARs, even though CreateProcess
+  // accepts up to 32768.  Do not loosen the Windows shell limit.
+  return 8191;
 #else
-    size_t(0);
-#endif
-
-#if defined(_SC_ARG_MAX)
-  // ARG_MAX is the maximum size of the command and environment
-  // that can be passed to the exec functions on UNIX.
-  // The value in climits does not need to be present and may
-  // depend upon runtime memory constraints, hence sysconf()
-  // should be used to query it.
-  long szArgMax = sysconf(_SC_ARG_MAX);
-  // A return value of -1 signifies an undetermined limit, but
-  // it does not imply an infinite limit, and thus is ignored.
-  if (szArgMax != -1) {
-    // We estimate the size of the environment block to be 1000.
-    // This isn't accurate at all, but leaves some headroom.
-    szArgMax = szArgMax < 1000 ? 0 : szArgMax - 1000;
-#  if defined(_WIN32) || defined(__linux)
-    sz = std::min(sz, static_cast<size_t>(szArgMax));
-#  else
-    sz = static_cast<size_t>(szArgMax);
-#  endif
+  size_t sz = 0;
+#  if defined(__linux)
+  // Linux also limits a single argument (such as sh -c's command) to
+  // 32 pages, including its terminating NUL.
+  long const pageSize = sysconf(_SC_PAGESIZE);
+  if (pageSize > 0 &&
+      static_cast<unsigned long>(pageSize) <=
+        std::numeric_limits<size_t>::max() / 32) {
+    sz = static_cast<size_t>(pageSize) * 32 - 1;
   }
-#endif
+#  endif
+
+#  if defined(_SC_ARG_MAX)
+  // ARG_MAX includes the inherited environment.  Query it for each
+  // calculation because it can change with process resource limits.
+  long argMax = sysconf(_SC_ARG_MAX);
+  if (argMax <= 0) {
+#    if defined(ARG_MAX)
+    argMax = ARG_MAX;
+#    elif defined(_POSIX_ARG_MAX)
+    argMax = _POSIX_ARG_MAX;
+#    endif
+  }
+  if (argMax > 0) {
+    size_t remaining = static_cast<size_t>(argMax);
+    // Reserve room for the shell, pointer-table terminators, alignment,
+    // and environment changes between generation and the actual build.
+    constexpr size_t reserve = 2048;
+    remaining = remaining > reserve ? remaining - reserve : 1;
+    for (char const* const* env = environ; env && *env; ++env) {
+      size_t const len = std::strlen(*env);
+      size_t const overhead = sizeof(char*) + 1;
+      if (remaining <= overhead || len >= remaining - overhead) {
+        // Zero means an unknown limit to callers, not an exhausted one.
+        remaining = 1;
+        break;
+      }
+      remaining -= len + overhead;
+    }
+    sz = sz ? std::min(sz, remaining) : remaining;
+  }
+#  endif
   return sz;
+#endif
 }
 
 void cmSystemTools::MaybePrependCmdExe(std::vector<std::string>& cmdLine)

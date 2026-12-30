@@ -558,6 +558,14 @@ std::vector<std::vector<cm::string_view>> GroupDeps(
     return depsCheckExecNamesGrouped;
   }
 
+  if (commandLineUsedLength >= commandLineLimit) {
+    if (!depsCheckExecNames.empty()) {
+      cmSystemTools::Error(
+        "Failed to group dependencies: base command exceeds the command "
+        "line limit.");
+    }
+    return depsCheckExecNamesGrouped;
+  }
   commandLineLimit -= commandLineUsedLength;
 
   std::vector<cm::string_view> currentGroup;

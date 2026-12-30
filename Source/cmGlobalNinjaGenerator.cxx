@@ -688,7 +688,6 @@ void cmGlobalNinjaGenerator::Generate()
 
 void cmGlobalNinjaGenerator::CleanMetaData()
 {
-  constexpr size_t ninja_tool_arg_size = 8; // 2 `-_` flags and 4 separators
   auto run_ninja_tool = [this](std::vector<char const*> const& args) {
     std::vector<std::string> command;
     command.push_back(this->NinjaCommand);
@@ -709,7 +708,9 @@ void cmGlobalNinjaGenerator::CleanMetaData()
                                                       "failed with:\n "_s,
                                                       error));
       cmSystemTools::SetFatalErrorOccurred();
+      return false;
     }
+    return true;
   };
 
   // Can the tools below expect 'build.ninja' to be loadable?
@@ -728,30 +729,53 @@ void cmGlobalNinjaGenerator::CleanMetaData()
   if (this->NinjaSupportsUnconditionalRecompactTool &&
       !this->GetCMakeInstance()->GetRegenerateDuringBuild() &&
       expectBuildManifest && !missingBuildManifest) {
-    run_ninja_tool({ "recompact" });
+    if (!run_ninja_tool({ "recompact" })) {
+      return;
+    }
   }
   if (this->NinjaSupportsRestatTool && this->OutputPathPrefix.empty()) {
     cmNinjaDeps outputs;
     this->AddRebuildManifestOutputs(outputs);
     auto output_it = outputs.begin();
-    size_t static_arg_size = ninja_tool_arg_size + this->NinjaCommand.size() +
-      this->GetCMakeInstance()->GetHomeOutputDirectory().size();
-    // The Windows command-line length limit is 32768, but if `ninja` is
-    // wrapped by a `.bat` file, the limit is 8192.  Leave plenty.
-    constexpr size_t maximum_arg_size = 8000;
+    // Account for argv entries and NUL separators for the direct exec.
+    constexpr size_t argOverhead = sizeof(char*) + 1;
+    size_t const staticArgSize = this->NinjaCommand.size() +
+      this->GetCMakeInstance()->GetHomeOutputDirectory().size() +
+      2 + 2 + 6 + 5 * argOverhead; // -C, -t, restat, and five arguments
+    size_t maximumArgSize = cmSystemTools::CalculateCommandLineLengthLimit();
+    // Retain the smaller command shell limit on Windows (ninja may be a
+    // batch wrapper).  If no host limit is known, use the historical cap.
+#ifdef _WIN32
+    maximumArgSize = maximumArgSize ? std::min(maximumArgSize, size_t{ 8000 })
+                                    : 8000;
+#else
+    if (!maximumArgSize) {
+      maximumArgSize = 8000;
+    }
+#endif
     while (output_it != outputs.end()) {
-      size_t total_arg_size = static_arg_size;
-      std::vector<char const*> args;
-      args.reserve(std::distance(output_it, outputs.end()) + 1);
-      args.push_back("restat");
-      total_arg_size += 7; // restat + 1
-      while (output_it != outputs.end() &&
-             total_arg_size + output_it->size() + 1 < maximum_arg_size) {
+      size_t remaining =
+        staticArgSize < maximumArgSize ? maximumArgSize - staticArgSize : 0;
+      std::vector<char const*> args{ "restat" };
+      while (output_it != outputs.end() && remaining > argOverhead &&
+             output_it->size() <= remaining - argOverhead) {
         args.push_back(output_it->c_str());
-        total_arg_size += output_it->size() + 1;
+        remaining -= output_it->size() + argOverhead;
         ++output_it;
       }
-      run_ninja_tool(args);
+      if (args.size() == 1) {
+        // A bare restat operates on the whole log and cannot advance
+        // this iterator.  Report an impossible argument instead of looping.
+        this->GetCMakeInstance()->IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("Ninja metadata path exceeds the command-line budget: "_s,
+                   *output_it));
+        cmSystemTools::SetFatalErrorOccurred();
+        return;
+      }
+      if (!run_ninja_tool(args)) {
+        return;
+      }
     }
   }
 }
