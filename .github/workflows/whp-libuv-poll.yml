@@ -1,0 +1,30 @@
+name: WHP libuv event wait deadlines
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'Utilities/cmlibuv/**'
+      - 'Tests/WHP/LibuvPoll/**'
+      - '.github/workflows/whp-libuv-poll.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build the actual bundled libuv
+        run: |
+          cmake -S Tests/WHP/LibuvPoll -B build-poll
+          cmake --build build-poll --parallel 2
+      - name: Verify wait deadlines under repeated signals
+        run: ctest --test-dir build-poll --output-on-failure --verbose

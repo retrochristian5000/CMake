@@ -1649,10 +1649,12 @@ update_timeout:
 
     assert(timeout > 0);
 
-    real_timeout -= (loop->time - base);
-    if (real_timeout <= 0)
+    if (loop->time - base >= (uint64_t) real_timeout)
       break;
 
+    real_timeout -= loop->time - base;
+    /* Charge only time elapsed since the last retry. */
+    base = loop->time;
     timeout = real_timeout;
   }
 

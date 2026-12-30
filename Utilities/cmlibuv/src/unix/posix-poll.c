@@ -316,6 +316,8 @@ update_timeout:
       return;
 
     timeout -= time_diff;
+    /* Charge only time elapsed since the last retry. */
+    time_base = loop->time;
   }
 }
 
