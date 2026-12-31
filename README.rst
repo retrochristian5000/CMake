@@ -139,3 +139,15 @@ Contributing
 See `CONTRIBUTING.rst`_ for instructions to contribute.
 
 .. _`CONTRIBUTING.rst`: CONTRIBUTING.rst
+
+Toolchain bootstrap builds
+--------------------------
+
+Use ``-DCMake_BUILD_PROFILE=Minimal`` for a headless toolchain build. This
+defaults CMake's own tests, debugger, Curses UI, and CPack packaging to off
+while preserving CMake, CTest, all core language generators, and archive
+operations. Individual component cache options (for example,
+``-DCMake_BUILD_CPACK=ON``) override profile defaults. The default
+``Full`` profile preserves the normal distribution's component choices.
+Set the profile on a fresh configuration; existing component cache settings
+are retained rather than silently overwritten.

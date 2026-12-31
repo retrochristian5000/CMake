@@ -1,0 +1,38 @@
+name: WHP CMake build components
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'CMakeLists.txt'
+      - 'Tests/CMakeLists.txt'
+      - 'Tests/WHP/check-build-components.py'
+      - '.github/workflows/whp-build-components.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-components:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify actual minimal, custom and full build graphs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/whp-cmake-tools"
+          . "$RUNNER_TEMP/whp-cmake-tools/bin/activate"
+          python -m pip install cmake==4.5.2 ninja
+          python Tests/WHP/check-build-components.py "$(command -v cmake)" "$RUNNER_TEMP/whp-components"
+      - name: Build and exercise the minimal CMake and CTest
+        run: |
+          build="$RUNNER_TEMP/whp-components/minimal"
+          cmake --build "$build" --parallel 4 --target cmake ctest
+          "$build/bin/cmake" --version
+          "$build/bin/ctest" --version
+          cd "$RUNNER_TEMP"
+          printf 'archive payload\n' > payload.txt
+          "$build/bin/cmake" -E tar cf payload.tar payload.txt
+          "$build/bin/cmake" -E tar tf payload.tar | grep -F payload.txt

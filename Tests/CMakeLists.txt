@@ -1,3 +1,11 @@
+# Fuzzing targets remain independent of the normal test suite (OSS-Fuzz).
+if(CMake_BUILD_FUZZING AND NOT CMake_TEST_EXTERNAL_CMAKE)
+  add_subdirectory(Fuzzing)
+endif()
+if(NOT BUILD_TESTING)
+  return()
+endif()
+
 # Creates a test named <NAME> that runs ctest --build-and-test on the
 # subdirectory of this one named by replacing "." with "/" in
 # <NAME>. Any arguments following NAME are passed to ctest as a
@@ -73,11 +81,6 @@ endif()
 
 configure_file(${CMake_SOURCE_DIR}/Tests/EnforceConfig.cmake.in
                ${CMake_BINARY_DIR}/Tests/EnforceConfig.cmake @ONLY)
-
-# Fuzzing targets (outside BUILD_TESTING for OSS-Fuzz compatibility)
-if(CMake_BUILD_FUZZING AND NOT CMake_TEST_EXTERNAL_CMAKE)
-  add_subdirectory(Fuzzing)
-endif()
 
 # Testing
 if(BUILD_TESTING)

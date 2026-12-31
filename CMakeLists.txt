@@ -50,6 +50,45 @@ if(CMAKE_BOOTSTRAP)
   unset(CMAKE_BOOTSTRAP CACHE)
 endif()
 
+# Keep the normal distribution build complete; a toolchain bootstrap can
+# request a headless build without packaging, IDE support or CMake's own tests.
+# Explicit cache options always override the profile defaults.
+set(CMake_BUILD_PROFILE "Full" CACHE STRING
+  "CMake build profile: Full or Minimal (explicit component options override defaults)")
+set_property(CACHE CMake_BUILD_PROFILE PROPERTY STRINGS Full Minimal)
+if(NOT CMake_BUILD_PROFILE MATCHES "^(Full|Minimal)$")
+  message(FATAL_ERROR "Unknown CMake_BUILD_PROFILE: ${CMake_BUILD_PROFILE}")
+endif()
+if(CMake_BUILD_PROFILE STREQUAL "Minimal")
+  if(NOT DEFINED BUILD_TESTING)
+    set(BUILD_TESTING OFF)
+  endif()
+  if(NOT DEFINED BUILD_CursesDialog)
+    set(BUILD_CursesDialog OFF)
+  endif()
+  if(NOT DEFINED CMake_ENABLE_DEBUGGER)
+    set(CMake_ENABLE_DEBUGGER OFF)
+  endif()
+endif()
+
+# Check whether to build support for the debugger mode.
+if(NOT CMake_TEST_EXTERNAL_CMAKE)
+  if(NOT DEFINED CMake_ENABLE_DEBUGGER)
+    # The debugger uses cppdap, which does not compile everywhere.
+    if(CMAKE_SYSTEM_NAME MATCHES "Windows|Darwin|Linux|BSD|DragonFly|CYGWIN|MSYS"
+        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.16)
+        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "XLClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.1)
+        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "LCC" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 1.23)
+        )
+      set(CMake_ENABLE_DEBUGGER 1)
+    else()
+      set(CMake_ENABLE_DEBUGGER 0)
+    endif()
+  endif()
+else()
+  set(CMake_ENABLE_DEBUGGER 0)
+endif()
+
 if(NOT CMake_TEST_EXTERNAL_CMAKE)
   if(CMAKE_SYSTEM_NAME STREQUAL "HP-UX")
     message(FATAL_ERROR
@@ -98,6 +137,11 @@ if(NOT CMake_TEST_EXTERNAL_CMAKE)
   option(CMAKE_USE_SYSTEM_LIBARCHIVE "Use system-installed libarchive" "${CMAKE_USE_SYSTEM_LIBRARY_LIBARCHIVE}")
   if(CMake_ENABLE_DEBUGGER)
     option(CMAKE_USE_SYSTEM_CPPDAP "Use system-installed cppdap" "${CMAKE_USE_SYSTEM_LIBRARY_CPPDAP}")
+  else()
+    # Keep any user cache choice for a future debugger-enabled configure, but
+    # do not let an unused cppdap selection force its JSONCPP dependency.
+    set(CMAKE_USE_SYSTEM_CPPDAP OFF)
+    list(REMOVE_ITEM UTILITIES CPPDAP)
   endif()
   option(CMAKE_USE_SYSTEM_CURL "Use system-installed curl" "${CMAKE_USE_SYSTEM_LIBRARY_CURL}")
   option(CMAKE_USE_SYSTEM_EXPAT "Use system-installed expat" "${CMAKE_USE_SYSTEM_LIBRARY_EXPAT}")
@@ -123,6 +167,9 @@ if(NOT CMake_TEST_EXTERNAL_CMAKE)
   mark_as_advanced(CMAKE_USE_SYSTEM_KWIML)
 
   # Mention to the user what system libraries are being used.
+  if(DEFINED BUILD_CursesDialog AND NOT BUILD_CursesDialog)
+    list(REMOVE_ITEM UTILITIES FORM)
+  endif()
   if(CMAKE_USE_SYSTEM_CURL)
     # Avoid messaging about curl-only dependencies.
     list(REMOVE_ITEM UTILITIES NGHTTP2)
@@ -257,24 +304,6 @@ option(CMake_BUILD_PCH "Compile CMake with precompiled headers" OFF)
 
 option(CMake_BUILD_FUZZING "Build fuzz testing targets" OFF)
 mark_as_advanced(CMake_BUILD_FUZZING)
-
-# Check whether to build support for the debugger mode.
-if(NOT CMake_TEST_EXTERNAL_CMAKE)
-  if(NOT DEFINED CMake_ENABLE_DEBUGGER)
-    # The debugger uses cppdap, which does not compile everywhere.
-    if(CMAKE_SYSTEM_NAME MATCHES "Windows|Darwin|Linux|BSD|DragonFly|CYGWIN|MSYS"
-        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.16)
-        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "XLClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.1)
-        AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "LCC" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 1.23)
-        )
-      set(CMake_ENABLE_DEBUGGER 1)
-    else()
-      set(CMake_ENABLE_DEBUGGER 0)
-    endif()
-  endif()
-else()
-  set(CMake_ENABLE_DEBUGGER 0)
-endif()
 
 #-----------------------------------------------------------------------
 # a macro to determine the generator and ctest executable to use
@@ -455,7 +484,12 @@ include(Source/CMakeVersion.cmake)
 
 include(CTest)
 
-option(CMake_BUILD_CPACK "Build the CPack packaging executable" ON)
+set(_CMake_CPACK_DEFAULT ON)
+if(CMake_BUILD_PROFILE STREQUAL "Minimal" AND NOT BUILD_TESTING)
+  set(_CMake_CPACK_DEFAULT OFF)
+endif()
+option(CMake_BUILD_CPACK "Build the CPack packaging executable" "${_CMake_CPACK_DEFAULT}")
+unset(_CMake_CPACK_DEFAULT)
 if(NOT CMake_TEST_EXTERNAL_CMAKE AND NOT CMake_BUILD_CPACK AND BUILD_TESTING)
   message(FATAL_ERROR "CMake_BUILD_CPACK=OFF requires BUILD_TESTING=OFF because the CMake test suite uses CPack.")
 endif()
