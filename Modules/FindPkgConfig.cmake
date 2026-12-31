@@ -7,6 +7,12 @@ FindPkgConfig
 
 A ``pkg-config`` module for CMake.
 
+Successful package queries are reused within a configure invocation when their
+provider, arguments and search context are unchanged. The next configure
+queries the metadata again, so replaced or relocated packages do not retain
+stale results. Automatically discovered library paths are refreshed while
+explicit cache overrides remain authoritative.
+
 Finds the ``pkg-config`` executable and provides commands to use it in
 CMake:
 
@@ -722,6 +728,56 @@ function(_pkgconfig_add_extra_path _extra_paths_var _var)
   set(${_extra_paths_var} ${${_extra_paths_var}} PARENT_SCOPE)
 endfunction()
 
+# Cache successful queries only for the current configure invocation. A
+# persistent prefix result cannot describe a changed .pc file, provider,
+# sysroot or search environment. Retain the public result variables in the
+# cache for compatibility, but record their validity as a global property.
+function(_pkgconfig_context_key _out)
+  set(_context "")
+  foreach(_value IN ITEMS "${ARGN}" "${PKG_CONFIG_EXECUTABLE}"
+      "${PKG_CONFIG_ARGN}" "${PkgConfig_VERSION}")
+    string(LENGTH "${_value}" _length)
+    string(APPEND _context "${_length}:${_value}")
+  endforeach()
+  foreach(_var IN ITEMS
+      CMAKE_PREFIX_PATH CMAKE_FRAMEWORK_PATH CMAKE_APPBUNDLE_PATH
+      CMAKE_LIBRARY_PATH CMAKE_SYSTEM_PREFIX_PATH CMAKE_SYSTEM_LIBRARY_PATH
+      CMAKE_FIND_ROOT_PATH CMAKE_FIND_ROOT_PATH_MODE_LIBRARY CMAKE_SYSROOT
+      CMAKE_SYSROOT_LINK CMAKE_FIND_LIBRARY_PREFIXES CMAKE_FIND_LIBRARY_SUFFIXES
+      CMAKE_FIND_LIBRARY_CUSTOM_LIB_SUFFIX CMAKE_IGNORE_PATH
+      CMAKE_IGNORE_PREFIX_PATH CMAKE_SYSTEM_IGNORE_PATH CMAKE_SYSTEM_IGNORE_PREFIX_PATH
+      CMAKE_FIND_USE_CMAKE_PATH CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH
+      CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH CMAKE_FIND_USE_CMAKE_SYSTEM_PATH
+      CMAKE_FIND_USE_PACKAGE_ROOT_PATH CMAKE_FIND_USE_INSTALL_PREFIX
+      CMAKE_SYSTEM_NAME CMAKE_CROSSCOMPILING CMAKE_LIBRARY_ARCHITECTURE
+      CMAKE_SIZEOF_VOID_P CMAKE_INTERNAL_PLATFORM_ABI)
+    string(LENGTH "${${_var}}" _length)
+    string(APPEND _context "${_var}:${_length}:${${_var}}")
+  endforeach()
+  foreach(_var IN ITEMS PKG_CONFIG PKG_CONFIG_PATH PKG_CONFIG_LIBDIR
+      PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_TOP_BUILD_DIR PKG_CONFIG_DISABLE_UNINSTALLED
+      PKG_CONFIG_SYSTEM_INCLUDE_PATH PKG_CONFIG_SYSTEM_LIBRARY_PATH
+      CMAKE_PREFIX_PATH CMAKE_FRAMEWORK_PATH CMAKE_APPBUNDLE_PATH CMAKE_LIBRARY_PATH
+      PATH LIB)
+    if(_var STREQUAL "PKG_CONFIG_PATH" AND ARGV1 STREQUAL "library")
+      # Library resolution uses the actual -L flags. The module temporarily
+      # augments PKG_CONFIG_PATH during a query and restores it afterwards.
+      continue()
+    endif()
+    string(LENGTH "$ENV{${_var}}" _length)
+    string(APPEND _context "ENV{${_var}}:${_length}:$ENV{${_var}}")
+  endforeach()
+  # A replacement at the same path is relevant even within one configure.
+  # Avoid hashing an entire compiler-tool binary for every package request.
+  if(EXISTS "${PKG_CONFIG_EXECUTABLE}" AND NOT IS_DIRECTORY "${PKG_CONFIG_EXECUTABLE}")
+    file(TIMESTAMP "${PKG_CONFIG_EXECUTABLE}" _timestamp UTC)
+    file(SIZE "${PKG_CONFIG_EXECUTABLE}" _size)
+    string(APPEND _context "${_timestamp}:${_size}")
+  endif()
+  string(SHA256 _key "${_context}")
+  set(${_out} "${_key}" PARENT_SCOPE)
+endfunction()
+
 # scan the LDFLAGS returned by pkg-config for library directories and
 # libraries, figure out the absolute paths of that libraries in the
 # given directories
@@ -767,16 +823,43 @@ function(_pkg_find_libs _prefix _no_cmake_path _no_cmake_environment_path)
       set(_pkg_find_names "${_pkg_search}")
     endif()
 
-    if(_search_paths)
-        # Firstly search in -L paths
-        find_library(pkgcfg_lib_${_prefix}_${_pkg_find_names}
+    set(_cache_var "pkgcfg_lib_${_prefix}_${_pkg_find_names}")
+    set(_auto_var "__pkg_config_auto_${_cache_var}")
+    _pkgconfig_context_key(_library_key library "${_search_paths}" "${_find_opts}")
+    get_property(_previous_key GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_LIB_${_cache_var}")
+
+    # Refresh only a value that this module previously discovered. Explicit
+    # caller overrides (including untracked values from older caches) must
+    # remain authoritative. The global key is empty in a new configure, so
+    # updated or relocated libraries are looked up again.
+    if(DEFINED CACHE{${_auto_var}} AND DEFINED CACHE{${_cache_var}} AND
+        "${${_cache_var}}" STREQUAL "$CACHE{${_auto_var}}" AND
+        "${${_cache_var}}" STREQUAL "$CACHE{${_cache_var}}")
+      if(NOT _previous_key STREQUAL _library_key OR NOT EXISTS "${${_cache_var}}")
+        unset(${_cache_var} CACHE)
+        unset(${_cache_var})
+      endif()
+    elseif(DEFINED CACHE{${_auto_var}})
+      unset(${_auto_var} CACHE)
+    endif()
+
+    if(NOT ${_cache_var})
+      if(_search_paths)
+        # Firstly search in -L paths.
+        find_library(${_cache_var}
                      NAMES ${_pkg_find_names}
                      HINTS ${_search_paths} NO_DEFAULT_PATH)
+      endif()
+      find_library(${_cache_var}
+                   NAMES ${_pkg_find_names}
+                   ${_find_opts})
+      if(DEFINED CACHE{${_cache_var}})
+        set(${_auto_var} "$CACHE{${_cache_var}}" CACHE INTERNAL
+            "Automatically discovered pkg-config library")
+      endif()
     endif()
-    find_library(pkgcfg_lib_${_prefix}_${_pkg_find_names}
-                 NAMES ${_pkg_find_names}
-                 ${_find_opts})
-    mark_as_advanced(pkgcfg_lib_${_prefix}_${_pkg_find_names})
+    set_property(GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_LIB_${_cache_var}" "${_library_key}")
+    mark_as_advanced(${_cache_var})
     if(pkgcfg_lib_${_prefix}_${_pkg_find_names})
       list(APPEND _libs "${pkgcfg_lib_${_prefix}_${_pkg_find_names}}")
     else()
@@ -789,31 +872,30 @@ endfunction()
 
 # create an imported target from all the information returned by pkg-config
 function(_pkg_create_imp_target _prefix _imp_target_global)
-  if (NOT TARGET PkgConfig::${_prefix})
+  set(_target "PkgConfig::${_prefix}")
+  if(NOT TARGET "${_target}")
     if(${_imp_target_global})
       set(_global_opt "GLOBAL")
     else()
       unset(_global_opt)
     endif()
-    add_library(PkgConfig::${_prefix} INTERFACE IMPORTED ${_global_opt})
-
-    if(${_prefix}_INCLUDE_DIRS)
-      set_property(TARGET PkgConfig::${_prefix} PROPERTY
-                   INTERFACE_INCLUDE_DIRECTORIES "${${_prefix}_INCLUDE_DIRS}")
-    endif()
-    if(${_prefix}_LINK_LIBRARIES)
-      set_property(TARGET PkgConfig::${_prefix} PROPERTY
-                   INTERFACE_LINK_LIBRARIES "${${_prefix}_LINK_LIBRARIES}")
-    endif()
-    if(${_prefix}_LDFLAGS_OTHER)
-      set_property(TARGET PkgConfig::${_prefix} PROPERTY
-                   INTERFACE_LINK_OPTIONS "${${_prefix}_LDFLAGS_OTHER}")
-    endif()
-    if(${_prefix}_CFLAGS_OTHER)
-      set_property(TARGET PkgConfig::${_prefix} PROPERTY
-                   INTERFACE_COMPILE_OPTIONS "${${_prefix}_CFLAGS_OTHER}")
+    add_library("${_target}" INTERFACE IMPORTED ${_global_opt})
+    set_property(TARGET "${_target}" PROPERTY _CMAKE_PKG_CONFIG_GENERATED TRUE)
+  else()
+    get_property(_generated TARGET "${_target}" PROPERTY _CMAKE_PKG_CONFIG_GENERATED)
+    if(NOT _generated OR NOT _pkg_config_refresh_target)
+      return()
     endif()
   endif()
+
+  set_property(TARGET "${_target}" PROPERTY
+               INTERFACE_INCLUDE_DIRECTORIES "${${_prefix}_INCLUDE_DIRS}")
+  set_property(TARGET "${_target}" PROPERTY
+               INTERFACE_LINK_LIBRARIES "${${_prefix}_LINK_LIBRARIES}")
+  set_property(TARGET "${_target}" PROPERTY
+               INTERFACE_LINK_OPTIONS "${${_prefix}_LDFLAGS_OTHER}")
+  set_property(TARGET "${_target}" PROPERTY
+               INTERFACE_COMPILE_OPTIONS "${${_prefix}_CFLAGS_OTHER}")
 endfunction()
 
 # recalculate the dynamic output
@@ -1145,6 +1227,13 @@ macro(_pkg_check_modules_internal _is_required _is_silent _no_cmake_path _no_cma
   _pkgconfig_unset(${_prefix}_INCLUDEDIR)
   _pkgconfig_unset(${_prefix}_LIBDIR)
   _pkgconfig_unset(${_prefix}_MODULE_NAME)
+  # A query that now fails must not expose the previous package's flags.
+  set(${_prefix}_LINK_LIBRARIES "")
+  foreach(_pkg_result_suffix IN ITEMS LIBRARIES LIBRARY_DIRS LDFLAGS
+      LDFLAGS_OTHER INCLUDE_DIRS STATIC_LIBRARIES STATIC_LIBRARY_DIRS
+      STATIC_LDFLAGS STATIC_LDFLAGS_OTHER STATIC_INCLUDE_DIRS)
+    _pkgconfig_unset(${_prefix}_${_pkg_result_suffix})
+  endforeach()
   _pkgconfig_unset(${_prefix}_LIBS)
   _pkgconfig_unset(${_prefix}_LIBS_L)
   _pkgconfig_unset(${_prefix}_LIBS_PATHS)
@@ -1291,7 +1380,9 @@ macro(_pkg_check_modules_internal _is_required _is_silent _no_cmake_path _no_cma
       # Set variables which are combined for multiple modules
       _pkgconfig_get_combined_flags("${_prefix}" "${_pkg_check_modules_packages}")
 
+      set(_pkg_config_refresh_target TRUE)
       _pkg_recalculate("${_prefix}" ${_no_cmake_path} ${_no_cmake_environment_path} ${_imp_target} ${_imp_target_global})
+      unset(_pkg_config_refresh_target)
     endif()
 
     _pkg_restore_path_internal()
@@ -1304,13 +1395,14 @@ endmacro()
 
 macro(pkg_check_modules _prefix _module0)
   _pkgconfig_parse_options(_pkg_modules _pkg_is_required _pkg_is_silent _no_cmake_path _no_cmake_environment_path _imp_target _imp_target_global "${_module0}" ${ARGN})
-  # check cached value
-  if (NOT DEFINED __pkg_config_checked_${_prefix} OR __pkg_config_checked_${_prefix} LESS ${PKG_CONFIG_VERSION} OR NOT ${_prefix}_FOUND OR
-      (NOT "${ARGN}" STREQUAL "" AND NOT "${__pkg_config_arguments_${_prefix}}" STREQUAL "${_module0};${ARGN}") OR
-      (    "${ARGN}" STREQUAL "" AND NOT "${__pkg_config_arguments_${_prefix}}" STREQUAL "${_module0}"))
+  _pkgconfig_context_key(_pkg_query_key check "${_module0};${ARGN}"
+                         "${_no_cmake_path}" "${_no_cmake_environment_path}")
+  get_property(_pkg_previous_key GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_QUERY_${_prefix}")
+  if(NOT _pkg_previous_key STREQUAL _pkg_query_key OR NOT ${_prefix}_FOUND)
     _pkg_check_modules_internal("${_pkg_is_required}" "${_pkg_is_silent}" ${_no_cmake_path} ${_no_cmake_environment_path} ${_imp_target} ${_imp_target_global} "${_prefix}" ${_pkg_modules})
 
     _pkgconfig_set(__pkg_config_checked_${_prefix} ${PKG_CONFIG_VERSION})
+    set_property(GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_QUERY_${_prefix}" "${_pkg_query_key}")
     if (${_prefix}_FOUND)
       _pkgconfig_set(__pkg_config_arguments_${_prefix} "${_module0};${ARGN}")
     endif()
@@ -1323,8 +1415,10 @@ endmacro()
 
 macro(pkg_search_module _prefix _module0)
   _pkgconfig_parse_options(_pkg_modules_alt _pkg_is_required _pkg_is_silent _no_cmake_path _no_cmake_environment_path _imp_target _imp_target_global "${_module0}" ${ARGN})
-  # check cached value
-  if (NOT DEFINED __pkg_config_checked_${_prefix} OR __pkg_config_checked_${_prefix} LESS ${PKG_CONFIG_VERSION} OR NOT ${_prefix}_FOUND)
+  _pkgconfig_context_key(_pkg_query_key search "${_module0};${ARGN}"
+                         "${_no_cmake_path}" "${_no_cmake_environment_path}")
+  get_property(_pkg_previous_key GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_QUERY_${_prefix}")
+  if(NOT _pkg_previous_key STREQUAL _pkg_query_key OR NOT ${_prefix}_FOUND)
     set(_pkg_modules_found 0)
 
     if (NOT ${_pkg_is_silent})
@@ -1350,6 +1444,7 @@ macro(pkg_search_module _prefix _module0)
     endif()
 
     _pkgconfig_set(__pkg_config_checked_${_prefix} ${PKG_CONFIG_VERSION})
+    set_property(GLOBAL PROPERTY "_CMAKE_PKG_CONFIG_QUERY_${_prefix}" "${_pkg_query_key}")
   elseif (${_prefix}_FOUND)
     _pkg_recalculate("${_prefix}" ${_no_cmake_path} ${_no_cmake_environment_path} ${_imp_target} ${_imp_target_global})
   endif()
