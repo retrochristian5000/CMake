@@ -98,6 +98,9 @@ foreach(lang C CXX Fortran OBJC OBJCXX)
   set(CMAKE_${lang}_FRAMEWORK_SEARCH_FLAG -F)
 endforeach()
 
+# An explicit Darwin libtool is optional; leave ar/ranlib as the default.
+include(Platform/Darwin-Libtool)
+
 # To generate text-based stubs
 set(CMAKE_CREATE_TEXT_STUBS "<CMAKE_TAPI> stubify -isysroot <CMAKE_OSX_SYSROOT> -o <TARGET_IMPLIB> <TARGET>")
 
