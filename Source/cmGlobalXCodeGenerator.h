@@ -308,6 +308,9 @@ private:
     std::string const& name, cmGeneratorTarget const* gt,
     std::vector<cmCustomCommand> const& commands,
     std::vector<std::string> const& depends = {});
+  void SetBuildPhaseShell(cmXCodeObject* phase,
+                          cmGeneratorTarget const* target,
+                          std::string script);
   std::string ConstructScript(cmCustomCommandGenerator const& ccg);
   void CreateReRunCMakeFile(cmLocalGenerator* root,
                             std::vector<cmLocalGenerator*> const& gens);

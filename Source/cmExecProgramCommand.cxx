@@ -20,7 +20,8 @@ using Encoding = cmProcessOutput::Encoding;
 
 namespace {
 bool RunCommand(std::string command, std::string& output, int& retVal,
-                char const* directory = nullptr, bool verbose = true,
+                cmMakefile const& mf, char const* directory = nullptr,
+                bool verbose = true,
                 Encoding encoding = cmProcessOutput::Auto);
 }
 
@@ -93,9 +94,11 @@ bool cmExecProgramCommand(std::vector<std::string> const& args,
   bool result = true;
   if (args.size() - count == 2) {
     cmSystemTools::MakeDirectory(args[1]);
-    result = RunCommand(command, output, retVal, args[1].c_str(), verbose);
+    result = RunCommand(command, output, retVal, status.GetMakefile(),
+                        args[1].c_str(), verbose);
   } else {
-    result = RunCommand(command, output, retVal, nullptr, verbose);
+    result = RunCommand(command, output, retVal, status.GetMakefile(), nullptr,
+                        verbose);
   }
   if (!result) {
     retVal = -1;
@@ -129,7 +132,8 @@ bool cmExecProgramCommand(std::vector<std::string> const& args,
 
 namespace {
 bool RunCommand(std::string command, std::string& output, int& retVal,
-                char const* dir, bool verbose, Encoding encoding)
+                cmMakefile const& mf, char const* dir, bool verbose,
+                Encoding encoding)
 {
   if (cmSystemTools::GetRunCommandOutput()) {
     verbose = false;
@@ -186,6 +190,7 @@ bool RunCommand(std::string command, std::string& output, int& retVal,
   }
 
 #if defined(_WIN32) && !defined(__CYGWIN__)
+  (void)mf;
   if (dir) {
     cmsysProcess_SetWorkingDirectory(cp, dir);
   }
@@ -211,8 +216,16 @@ bool RunCommand(std::string command, std::string& output, int& retVal,
   }
   fflush(stdout);
   fflush(stderr);
-  char const* cmd[] = { "/bin/sh", "-c", command.c_str(), nullptr };
-  cmsysProcess_SetCommand(cp, cmd);
+  std::string shell = mf.GetSafeDefinition("CMAKE_WHP_BUILD_SHELL_EFFECTIVE");
+  if (shell.empty()) {
+    shell = "/bin/sh";
+  }
+  char const* posixBash[] = { shell.c_str(), "--posix", "-c", command.c_str(),
+                              nullptr };
+  char const* posixShell[] = { shell.c_str(), "-c", command.c_str(), nullptr };
+  cmsysProcess_SetCommand(cp, mf.IsOn("CMAKE_WHP_BUILD_SHELL_IS_BASH")
+                              ? posixBash
+                              : posixShell);
 #endif
 
   cmsysProcess_Execute(cp);

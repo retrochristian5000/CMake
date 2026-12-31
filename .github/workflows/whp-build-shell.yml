@@ -7,6 +7,11 @@ on:
       - 'bootstrap'
       - 'Modules/CMakeWHPBuildShell.cmake'
       - 'Modules/CMakeSystemSpecificInformation.cmake'
+      - 'Modules/CMakeSystemSpecificInitialize.cmake'
+      - 'Modules/CMakeDetermineCompilerId.cmake'
+      - 'Modules/CompilerId/Xcode-3.pbxproj.in'
+      - 'Source/cmGlobalXCodeGenerator.*'
+      - 'Source/cmExecProgramCommand.cxx'
       - 'Source/cmLocalUnixMakefileGenerator3.cxx'
       - 'Source/cmLocalNinjaGenerator.cxx'
       - 'Tests/WHP/check-build-shell.py'
@@ -36,5 +41,5 @@ jobs:
             -DCMake_ENABLE_INSTRUMENTATION=OFF
       - name: Build CMake
         run: cmake --build build --parallel 4 --target cmake
-      - name: Verify generated Make and long Ninja scripts
+      - name: Verify configure, Make, Ninja and Xcode shell handoff
         run: python3 Tests/WHP/check-build-shell.py build/bin/cmake

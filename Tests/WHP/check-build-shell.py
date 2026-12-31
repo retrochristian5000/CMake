@@ -68,6 +68,19 @@ with tempfile.TemporaryDirectory(prefix="cmake-build-shell-") as tmp:
     result = run([cmake, "-P", str(check)], provider_env)
     assert result.returncode == 0, result.stderr
 
+    # The user-selected interpreter is admitted at early platform init, even
+    # on non-Apple Unix hosts, and does not come from the login shell.
+    check.write_text(
+        f'set(CMAKE_MODULE_PATH [=[{module.parent}]=])\n'
+        'set(CMAKE_SYSTEM_NAME Linux)\n'
+        'set(CMAKE_HOST_SYSTEM_NAME Linux)\n'
+        'include(CMakeSystemSpecificInitialize)\n'
+        f'if(NOT CMAKE_WHP_BUILD_SHELL_EFFECTIVE STREQUAL [=[{selected}]=])\n'
+        'message(FATAL_ERROR "early init lost shell")\nendif()\n')
+    result = run([cmake, "-P", str(check)], dict(env, WHP_BUILD_BASH=str(selected),
+                                                SHELL="/does/not/exist"))
+    assert result.returncode == 0, result.stderr
+
     if "--module-only" in sys.argv:
         print("CMake shell module: validated explicit and newer Homebrew shell selection")
         sys.exit(0)
@@ -77,6 +90,14 @@ with tempfile.TemporaryDirectory(prefix="cmake-build-shell-") as tmp:
     (source / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.20)\nproject(ShellHandoff NONE)\n"
         "add_custom_target(check ALL COMMAND ${CMAKE_COMMAND} -E touch result VERBATIM)\n")
+    # exec_program is legacy, but its command string still needs to use the
+    # admitted interpreter. Direct execute_process calls must remain direct.
+    with (source / "CMakeLists.txt").open("a") as f:
+        f.write('cmake_policy(SET CMP0153 OLD)\n'
+                'exec_program([=[printf "%s" "$BASH_VERSION"]=] '
+                'OUTPUT_VARIABLE shell_version RETURN_VALUE result)\n'
+                'if(NOT result EQUAL 0 OR shell_version STREQUAL "")\n'
+                'message(FATAL_ERROR "exec_program lost Bash")\nendif()\n')
     build = root / "make"
     result = run([cmake, "-S", str(source), "-B", str(build), "-G", "Unix Makefiles",
                   f"-DCMAKE_WHP_BUILD_SHELL={selected}"])
@@ -103,4 +124,34 @@ with tempfile.TemporaryDirectory(prefix="cmake-build-shell-") as tmp:
     assert result.returncode == 0, result.stderr
     manifest = (root / "ninja/build.ninja").read_text()
     assert "--posix" in manifest and "selected bash" in manifest, "long Ninja script bypassed selected shell"
+    if sys.platform == "darwin":
+        xcode = root / "xcode"
+        (source / "main.c").write_text("int main(void) { return 0; }\n")
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(ShellHandoff C)\n"
+            "add_executable(app main.c)\n"
+            "add_custom_command(OUTPUT generated COMMAND ${CMAKE_COMMAND} "
+            "-E touch generated VERBATIM)\n"
+            "add_custom_target(check ALL DEPENDS generated)\n"
+            "add_custom_command(TARGET app POST_BUILD COMMAND ${CMAKE_COMMAND} "
+            "-E touch post-build VERBATIM)\n")
+        result = run([cmake, "-S", str(source), "-B", str(xcode), "-G", "Xcode",
+                      f"-DCMAKE_WHP_BUILD_SHELL={selected}"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        projects = list(xcode.rglob("project.pbxproj"))
+        assert any("CompilerId" in str(p) for p in projects), projects
+        assert any(p.parent.name == "ShellHandoff.xcodeproj" for p in projects)
+        for project in projects:
+            phases = [line for line in project.read_text().splitlines()
+                      if "shellPath =" in line]
+            assert phases and all(str(selected) in line for line in phases), project
+            assert "set -o posix" in project.read_text(), project
+        trace.unlink(missing_ok=True)
+        result = run([cmake, "--build", str(xcode), "--config", "Debug"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (xcode / "generated").is_file()
+        assert (xcode / "post-build").is_file()
+        assert trace.is_file(), "Xcode never invoked the admitted shell"
+        print("Xcode compiler identification and generated build phases passed")
+
     print("CMake generated Make and Ninja shell checks passed")

@@ -34,4 +34,7 @@ set(CMAKE_EFFECTIVE_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}")
 
 include(Platform/${CMAKE_SYSTEM_NAME}-Initialize OPTIONAL)
 
+# Admit the build interpreter before compiler identification or try-compile.
+include(CMakeWHPBuildShell)
+
 set(CMAKE_SYSTEM_SPECIFIC_INITIALIZE_LOADED 1)

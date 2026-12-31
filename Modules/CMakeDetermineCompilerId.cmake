@@ -918,6 +918,17 @@ Id flags: ${testflags} ${CMAKE_${lang}_COMPILER_ID_FLAGS_ALWAYS}
       set(id_archs "")
       set(id_arch_active "ONLY_ACTIVE_ARCH = YES;")
     endif()
+    set(id_shell_path "${CMAKE_WHP_BUILD_SHELL_EFFECTIVE}")
+    if(NOT id_shell_path)
+      set(id_shell_path "/bin/sh")
+    endif()
+    # The Xcode project file uses quoted OpenStep property-list strings.
+    string(REPLACE "\\" "\\\\" id_shell_path "${id_shell_path}")
+    string(REPLACE "\"" "\\\"" id_shell_path "${id_shell_path}")
+    set(id_shell_prefix "")
+    if(CMAKE_WHP_BUILD_SHELL_IS_BASH)
+      set(id_shell_prefix "set -o posix; ")
+    endif()
     configure_file(${CMAKE_ROOT}/Modules/CompilerId/Xcode-3.pbxproj.in
       ${id_dir}/CompilerId${lang}.xcodeproj/project.pbxproj @ONLY)
     unset(_ENV_MACOSX_DEPLOYMENT_TARGET)
