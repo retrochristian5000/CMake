@@ -13,8 +13,12 @@
 
 #if defined(__APPLE__)
 #  include <cstdlib>
+#  include <fstream>
 #  include <mach/mach.h>
 #  include <string>
+#  include <sys/stat.h>
+#  include <sys/sysctl.h>
+#  include <unistd.h>
 #endif
 
 #define printMethod(info, m) std::cout << #m << ": " << info.m() << "\n"
@@ -27,6 +31,87 @@
 
 #if defined(__APPLE__)
 namespace {
+bool TestDarwinIndependentQueries()
+{
+  kwsys::SystemInformation cpu;
+  kwsys::SystemInformation memory;
+  cpu.RunCPUCheck();
+  memory.RunMemoryCheck();
+  if (cpu.GetNumberOfLogicalCPU() == 0 ||
+      cpu.GetTotalPhysicalMemory() != 0 ||
+      memory.GetTotalPhysicalMemory() == 0 ||
+      memory.GetNumberOfLogicalCPU() != 0) {
+    std::cerr << "Darwin CPU and memory probes are not independent\n";
+    return false;
+  }
+  return true;
+}
+
+bool TestDarwinProductQuery()
+{
+  // A fake utility counts launches and accepts only the combined query.
+  char temp[] = "/tmp/kwsys-sw-vers-XXXXXX";
+  char const* dir = mkdtemp(temp);
+  if (!dir) {
+    return false;
+  }
+  std::string const script = std::string(dir) + "/sw_vers";
+  std::string const calls = std::string(dir) + "/calls";
+  {
+    std::ofstream out(script.c_str());
+    out << "#!/bin/sh\n"
+        << "test \"$#\" = 0 || exit 2\n"
+        << "printf x >> '" << calls << "'\n"
+        << "printf 'ProductName:\\tTest Apple OS\\nProductVersion:\\t12.3\\n"
+           "BuildVersion:\\tABC123\\nProductVersionExtra:\\t(a)\\n'\n";
+  }
+  bool ok = chmod(script.c_str(), 0700) == 0;
+  char const* path = getenv("PATH");
+  bool const hadPath = path != nullptr;
+  std::string const savedPath = hadPath ? path : "";
+  ok = setenv("PATH", dir, 1) == 0 && ok;
+  kwsys::SystemInformation product;
+  product.RunOSCheck();
+  std::ifstream in(calls.c_str());
+  char launch = 0;
+  char extra = 0;
+  if (!(in.get(launch) && launch == 'x' && !in.get(extra)) ||
+      std::string(product.GetOSName()) != "Test Apple OS" ||
+      std::string(product.GetOSRelease()) != "12.3" ||
+      std::string(product.GetOSVersion()) != "ABC123") {
+    std::cerr << "Darwin combined sw_vers query failed\n";
+    ok = false;
+  }
+  in.close();
+
+  // Without the utility, identify version/build via native sysctl selectors.
+  unlink(script.c_str());
+  product.RunOSCheck();
+  char value[128]{};
+  size_t len = sizeof(value);
+  if (sysctlbyname("kern.osproductversion", value, &len, nullptr, 0) == 0 &&
+      len > 1 && len <= sizeof(value) && value[len - 1] == '\0' &&
+      std::string(product.GetOSRelease()) != value) {
+    std::cerr << "Darwin product version fallback failed\n";
+    ok = false;
+  }
+  len = sizeof(value);
+  if (sysctlbyname("kern.osversion", value, &len, nullptr, 0) == 0 &&
+      len > 1 && len <= sizeof(value) && value[len - 1] == '\0' &&
+      std::string(product.GetOSVersion()) != value) {
+    std::cerr << "Darwin build version fallback failed\n";
+    ok = false;
+  }
+  if (hadPath) {
+    ok = setenv("PATH", savedPath.c_str(), 1) == 0 && ok;
+  } else {
+    ok = unsetenv("PATH") == 0 && ok;
+  }
+  unlink(calls.c_str());
+  rmdir(dir);
+  return ok;
+}
+
 bool TestDarwinNativeMemory(kwsys::SystemInformation& info)
 {
   // Ensure the native code does not need PATH, vm_stat, ps or their output.
@@ -85,7 +170,8 @@ int testSystemInformation(int, char*[])
   info.RunOSCheck();
   info.RunMemoryCheck();
 #if defined(__APPLE__)
-  if (!TestDarwinNativeMemory(info)) {
+  if (!TestDarwinIndependentQueries() || !TestDarwinProductQuery() ||
+      !TestDarwinNativeMemory(info)) {
     return 1;
   }
 #endif

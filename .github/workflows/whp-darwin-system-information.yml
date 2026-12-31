@@ -6,11 +6,13 @@ on:
     paths:
       - 'Source/kwsys/SystemInformation.cxx'
       - 'Source/kwsys/testSystemInformation.cxx'
+      - 'Tests/WHP/check-darwin-information.py'
       - '.github/workflows/whp-darwin-system-information.yml'
   pull_request:
     paths:
       - 'Source/kwsys/SystemInformation.cxx'
       - 'Source/kwsys/testSystemInformation.cxx'
+      - 'Tests/WHP/check-darwin-information.py'
       - '.github/workflows/whp-darwin-system-information.yml'
   workflow_dispatch:
 
@@ -27,6 +29,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check bounded native string reads and combined product query
+        run: python3 Tests/WHP/check-darwin-information.py
       - name: Configure KWSys without a full CMake rebuild
         run: cmake -S Source/kwsys -B build-kwsys -DBUILD_TESTING=ON
       - name: Compile system information tests

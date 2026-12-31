@@ -592,9 +592,9 @@ protected:
   void FindManufacturer(std::string const& family = "");
 
   // For Mac
-  bool ParseSysCtl();
-  int CallSwVers(char const* arg, std::string& ver);
-  void TrimNewline(std::string&);
+  void QueryDarwinCPUInformation();
+  void QueryDarwinMemoryInformation();
+  void QueryDarwinProductInformation();
   std::string ExtractValueFromSysCtl(char const* word);
   std::string SysCtlBuffer;
 
@@ -602,7 +602,8 @@ protected:
   bool QuerySolarisMemory();
   bool QuerySolarisProcessor();
   std::string ParseValueFromKStat(char const* arguments);
-  std::string RunProcess(std::vector<char const*> args);
+  std::string RunProcess(std::vector<char const*> args,
+                         double processTimeout = 0, bool quiet = false);
 
   // For Haiku OS
   bool QueryHaikuInfo();
@@ -1142,6 +1143,49 @@ int DarwinSysctlExact(char const* name, T* value)
   }
   *value = result;
   return 0;
+}
+
+// Most Darwin strings fit in the stack buffer. A larger result is queried
+// by size exactly, rather than repeatedly doubling an allocation. sysctl
+// strings include the terminator; exclude that byte from the result.
+bool DarwinSysctlString(char const* name, std::string& value)
+{
+  auto assign = [&](char const* data, size_t len, size_t capacity) {
+    if (len <= 1 || len > capacity || data[len - 1] != '\0') {
+      return false;
+    }
+    value.assign(data, len - 1);
+    return true;
+  };
+
+  char small[256]{};
+  size_t len = sizeof(small);
+  int result = sysctlbyname(name, small, &len, nullptr, 0);
+  if (result == 0 && len != 0) {
+    return assign(small, len, sizeof(small));
+  }
+  if (result != 0 && errno != ENOMEM) {
+    return false;
+  }
+
+  // Retry once if the kernel value changes size while being read.
+  for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    size_t size = 0;
+    if (sysctlbyname(name, nullptr, &size, nullptr, 0) != 0 ||
+        size == 0 || size > 1024 * 1024) {
+      return false;
+    }
+    std::vector<char> data(size);
+    len = size;
+    result = sysctlbyname(name, data.data(), &len, nullptr, 0);
+    if (result == 0 && len != 0) {
+      return assign(data.data(), len, size);
+    }
+    if (result != 0 && errno != ENOMEM) {
+      return false;
+    }
+  }
+  return false;
 }
 
 struct DarwinHostMemory
@@ -1742,7 +1786,7 @@ void SystemInformationImplementation::RunCPUCheck()
   this->CPUCountWindows();
 
 #elif defined(__APPLE__)
-  this->ParseSysCtl();
+  this->QueryDarwinCPUInformation();
 #elif defined(__SVR4) && defined(__sun)
   this->QuerySolarisProcessor();
 #elif defined(__HAIKU__)
@@ -1769,7 +1813,7 @@ void SystemInformationImplementation::RunOSCheck()
 void SystemInformationImplementation::RunMemoryCheck()
 {
 #if defined(__APPLE__)
-  this->ParseSysCtl();
+  this->QueryDarwinMemoryInformation();
 #elif defined(__SVR4) && defined(__sun)
   this->QuerySolarisMemory();
 #elif defined(__HAIKU__)
@@ -4877,16 +4921,10 @@ unsigned int SystemInformationImplementation::GetNumberOfPhysicalCPU() const
   return this->NumberOfPhysicalCPU;
 }
 
-/** For Apple use sysctlbyname calls to find system info */
-bool SystemInformationImplementation::ParseSysCtl()
+/** Query Darwin memory without probing CPU identity or features. */
+void SystemInformationImplementation::QueryDarwinMemoryInformation()
 {
 #if defined(__APPLE__)
-  char tempBuff[128];
-  int32_t tempInt32 = 0;
-  int64_t tempInt64 = 0;
-  int err = 0;
-  size_t len;
-
   this->TotalPhysicalMemory = 0;
   long long const totalKiB = this->GetHostMemoryTotal();
   if (totalKiB > 0) {
@@ -4909,8 +4947,8 @@ bool SystemInformationImplementation::ParseSysCtl()
   unsigned int miblen =
     static_cast<unsigned int>(sizeof(mib) / sizeof(mib[0]));
   struct xsw_usage swap;
-  len = sizeof(swap);
-  err = sysctl(mib, miblen, &swap, &len, nullptr, 0);
+  size_t len = sizeof(swap);
+  int const err = sysctl(mib, miblen, &swap, &len, nullptr, 0);
   if (err == 0 && len == sizeof(swap)) {
     this->AvailableVirtualMemory =
       static_cast<size_t>(swap.xsu_avail / 1024 / 1024);
@@ -4918,7 +4956,18 @@ bool SystemInformationImplementation::ParseSysCtl()
       static_cast<size_t>(swap.xsu_total / 1024 / 1024);
   }
 #  endif
+#endif
+}
 
+/** Query Darwin CPU information independently of dynamic VM counters. */
+void SystemInformationImplementation::QueryDarwinCPUInformation()
+{
+#if defined(__APPLE__)
+  int32_t tempInt32 = 0;
+  int64_t tempInt64 = 0;
+  int err = 0;
+  // Refresh the feature flags rather than retaining old positive answers.
+  ::memset(&this->Features, 0, sizeof(CPUFeatures));
   // CPU Info
   this->NumberOfPhysicalCPU = 1;
   err = DarwinSysctlExact("hw.physicalcpu", &tempInt32);
@@ -4954,11 +5003,8 @@ bool SystemInformationImplementation::ParseSysCtl()
   err = DarwinSysctlExact("machdep.cpu.family", &tempInt32);
   if (err != 0) // Go back to names we know but are less descriptive
   {
-    ::memset(tempBuff, 0, sizeof(tempBuff));
-    len = sizeof(tempBuff) - 1; // leave a byte for null termination
-    err = sysctlbyname("hw.machine", &tempBuff, &len, nullptr, 0);
-    if (err == 0) {
-      std::string machineBuf(tempBuff);
+    std::string machineBuf;
+    if (DarwinSysctlString("hw.machine", machineBuf)) {
       if (machineBuf.find("Power") != std::string::npos) {
         this->ChipID.Vendor = "IBM";
 
@@ -4986,18 +5032,10 @@ bool SystemInformationImplementation::ParseSysCtl()
     }
   } else {
     // Should be an Intel Chip.
-    err = DarwinSysctlExact("machdep.cpu.family", &tempInt32);
-    if (err == 0) {
-      this->ChipID.Family = tempInt32;
-    }
+    this->ChipID.Family = tempInt32;
 
     // Chip Vendor
-    ::memset(tempBuff, 0, sizeof(tempBuff));
-    len = sizeof(tempBuff) - 1; // leave a byte for null termination
-    err = sysctlbyname("machdep.cpu.vendor", tempBuff, &len, nullptr, 0);
-    if (err == 0) {
-      this->ChipID.Vendor = tempBuff;
-    }
+    DarwinSysctlString("machdep.cpu.vendor", this->ChipID.Vendor);
     this->FindManufacturer();
 
     // Chip Model
@@ -5012,30 +5050,11 @@ bool SystemInformationImplementation::ParseSysCtl()
       this->ChipID.Revision = tempInt32;
     }
 
-    // feature string
-    char* buf = nullptr;
-    size_t allocSize = 128;
-
-    err = 0;
-    len = 0;
-
-    // sysctlbyname() will return with err==0 && len==0 if the buffer is too
-    // small
-    while (err == 0 && len == 0) {
-      delete[] buf;
-      allocSize *= 2;
-      buf = new char[allocSize];
-      if (!buf) {
-        break;
-      }
-      buf[0] = ' ';
-      len = allocSize - 2; // keep space for leading and trailing space
-      err = sysctlbyname("machdep.cpu.features", buf + 1, &len, nullptr, 0);
-    }
-    if (err == 0 && buf && len) {
-      // now we can match every flags as space + flag + space
-      buf[len + 1] = ' ';
-      std::string cpuflags(buf, len + 2);
+    // Read the native string with a bounded size query. The terminator
+    // must not become part of the last feature token.
+    std::string features;
+    if (DarwinSysctlString("machdep.cpu.features", features)) {
+      std::string const cpuflags = " " + features + " ";
 
       if (cpuflags.find(" FPU ") != std::string::npos) {
         this->Features.HasFPU = true;
@@ -5065,18 +5084,14 @@ bool SystemInformationImplementation::ParseSysCtl()
         this->Features.HasACPI = true;
       }
     }
-    delete[] buf;
   }
 
   // brand string
   this->ChipID.ProcessorName = "";
   this->ChipID.ModelName = "";
-  ::memset(tempBuff, 0, sizeof(tempBuff));
-  len = sizeof(tempBuff) - 1; // leave a byte for null termination
-  err = sysctlbyname("machdep.cpu.brand_string", tempBuff, &len, nullptr, 0);
-  if (err == 0) {
-    this->ChipID.ProcessorName = tempBuff;
-    this->ChipID.ModelName = tempBuff;
+  if (DarwinSysctlString("machdep.cpu.brand_string",
+                         this->ChipID.ProcessorName)) {
+    this->ChipID.ModelName = this->ChipID.ProcessorName;
   }
 
   // L1 Cache size
@@ -5092,10 +5107,6 @@ bool SystemInformationImplementation::ParseSysCtl()
   if (err == 0) {
     this->Features.L2CacheSize = static_cast<int>(tempInt64);
   }
-
-  return true;
-#else
-  return false;
 #endif
 }
 
@@ -5116,7 +5127,7 @@ std::string SystemInformationImplementation::ExtractValueFromSysCtl(
 
 /** Run a given process */
 std::string SystemInformationImplementation::RunProcess(
-  std::vector<char const*> args)
+  std::vector<char const*> args, double processTimeout, bool quiet)
 {
   std::string out;
 
@@ -5124,6 +5135,9 @@ std::string SystemInformationImplementation::RunProcess(
   kwsysProcess* gp = kwsysProcess_New();
   kwsysProcess_SetCommand(gp, args.data());
   kwsysProcess_SetOption(gp, kwsysProcess_Option_HideWindow, 1);
+  if (processTimeout > 0) {
+    kwsysProcess_SetTimeout(gp, processTimeout);
+  }
 
   kwsysProcess_Execute(gp);
 
@@ -5145,30 +5159,40 @@ std::string SystemInformationImplementation::RunProcess(
   kwsysProcess_WaitForExit(gp, nullptr);
 
   int result = 0;
+  bool const exited = kwsysProcess_GetState(gp) == kwsysProcess_State_Exited;
   switch (kwsysProcess_GetState(gp)) {
     case kwsysProcess_State_Exited: {
       result = kwsysProcess_GetExitValue(gp);
     } break;
     case kwsysProcess_State_Error: {
-      std::cerr << "Error: Could not run " << args[0] << ":\n";
-      std::cerr << kwsysProcess_GetErrorString(gp) << "\n";
+      if (!quiet) {
+        std::cerr << "Error: Could not run " << args[0] << ":\n";
+        std::cerr << kwsysProcess_GetErrorString(gp) << "\n";
+      }
     } break;
     case kwsysProcess_State_Exception: {
-      std::cerr << "Error: " << args[0] << " terminated with an exception: "
-                << kwsysProcess_GetExceptionString(gp) << "\n";
+      if (!quiet) {
+        std::cerr << "Error: " << args[0] << " terminated with an exception: "
+                  << kwsysProcess_GetExceptionString(gp) << "\n";
+      }
     } break;
     case kwsysProcess_State_Starting:
     case kwsysProcess_State_Executing:
     case kwsysProcess_State_Expired:
     case kwsysProcess_State_Killed: {
       // Should not get here.
-      std::cerr << "Unexpected ending state after running " << args[0]
-                << std::endl;
+      if (!quiet) {
+        std::cerr << "Unexpected ending state after running " << args[0]
+                  << std::endl;
+      }
     } break;
     default:
       break;
   }
   kwsysProcess_Delete(gp);
+  if (quiet && (!exited || result != 0)) {
+    return {};
+  }
   if (result) {
     std::cerr << "Error " << args[0] << " returned :" << result << "\n";
   }
@@ -5823,13 +5847,7 @@ bool SystemInformationImplementation::QueryOSInformation()
   }
 
 #  ifdef __APPLE__
-  this->OSName = "Unknown Apple OS";
-  this->OSRelease = "Unknown product version";
-  this->OSVersion = "Unknown build version";
-
-  this->CallSwVers("-productName", this->OSName);
-  this->CallSwVers("-productVersion", this->OSRelease);
-  this->CallSwVers("-buildVersion", this->OSVersion);
+  this->QueryDarwinProductInformation();
 #  endif
 
 #endif
@@ -5837,37 +5855,47 @@ bool SystemInformationImplementation::QueryOSInformation()
   return true;
 }
 
-int SystemInformationImplementation::CallSwVers(char const* arg,
-                                                std::string& ver)
+void SystemInformationImplementation::QueryDarwinProductInformation()
 {
-#ifdef __APPLE__
-  std::vector<char const*> args;
-  args.push_back("sw_vers");
-  args.push_back(arg);
-  args.push_back(nullptr);
-  ver = this->RunProcess(args);
-  this->TrimNewline(ver);
-#else
-  // avoid C4100
-  (void)arg;
-  (void)ver;
+#if defined(__APPLE__)
+  // Preserve Apple's reported product name and compatibility-adjusted
+  // version using one sw_vers invocation, not three child processes.
+  // If the utility is absent or stalls, use the native version selectors.
+  this->OSName = "Unknown Apple OS";
+  std::string productVersion;
+  std::string buildVersion;
+  std::istringstream fields(this->RunProcess({ "sw_vers", nullptr }, 5, true));
+  for (std::string line; std::getline(fields, line);) {
+    auto const colon = line.find(':');
+    if (colon == std::string::npos) {
+      continue;
+    }
+    auto const start = line.find_first_not_of(" \t\r", colon + 1);
+    auto const end = line.find_last_not_of(" \t\r");
+    if (start == std::string::npos || end < start) {
+      continue;
+    }
+    std::string const value = line.substr(start, end - start + 1);
+    std::string const key = line.substr(0, colon);
+    if (key == "ProductName") {
+      this->OSName = value;
+    } else if (key == "ProductVersion") {
+      productVersion = value;
+    } else if (key == "BuildVersion") {
+      buildVersion = value;
+    }
+  }
+  if (productVersion.empty()) {
+    DarwinSysctlString("kern.osproductversion", productVersion);
+  }
+  if (buildVersion.empty()) {
+    DarwinSysctlString("kern.osversion", buildVersion);
+  }
+  this->OSRelease =
+    productVersion.empty() ? "Unknown product version" : productVersion;
+  this->OSVersion =
+    buildVersion.empty() ? "Unknown build version" : buildVersion;
 #endif
-  return 0;
-}
-
-void SystemInformationImplementation::TrimNewline(std::string& output)
-{
-  // remove \r
-  std::string::size_type pos = 0;
-  while ((pos = output.find('\r', pos)) != std::string::npos) {
-    output.erase(pos);
-  }
-
-  // remove \n
-  pos = 0;
-  while ((pos = output.find('\n', pos)) != std::string::npos) {
-    output.erase(pos);
-  }
 }
 
 /** Return true if the machine is 64 bits */
